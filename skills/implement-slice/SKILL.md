@@ -50,7 +50,8 @@ Commits: small and self-contained, one kind each (feat / fix / refactor). Tests 
 with the code they test; refactor commits leave tests unchanged. Every commit builds and passes
 its tests, so a changed public port moves all its consumers in the same commit. Docs the change
 makes stale are updated in the same commit. For a plan slice, once done, mark it done in the
-plan's status line, in a `docs` commit.
+plan's status line, in a `docs` commit; a plan with no status line keeps its state in the tracker,
+so leave the doc as it is.
 
 TDD: for each feat/fix behaviour, write the test first and see it **red**: a real test run failing
 on its assertion (a compile error is not red). Then make it green.

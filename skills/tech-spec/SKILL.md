@@ -86,7 +86,9 @@ an earlier plan from the retired specs found in step 1 is, if any.
 ```markdown
 # <Title> — Tech Spec
 
-**Status:** draft | accepted | amended | implemented. <date>. <what amended it, if anything>
+<Where its state lives. The repo tracks projects in an issue tracker: `Tracking: <epic link>`, or
+"no epic yet", and no status in the doc. Otherwise: `**Status:** draft | accepted | amended |
+implemented. <date>. <what amended it, if anything>`>
 
 <Two or three paragraphs: the problem, the constraint that shapes the answer, the answer in
 one sentence.>

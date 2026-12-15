@@ -318,7 +318,7 @@ The dimensions are a reasoning tool, not a template.
 Every slice should:
 
 * be end-to-end where reasonably possible
-* produce observable behaviour or meaningful learning
+* change something a named person notices the day it ships; only the first slice may deliver learning instead ([Who notices](#who-notices))
 * leave the system in a coherent state
 * introduce the minimum useful additional complexity
 * be independently implementable and verifiable
@@ -431,6 +431,25 @@ Each slice should represent a meaningful increase in supported behaviour or lear
 
 ---
 
+# Who notices
+
+Before presenting the slices, fill this table, one row per slice, and show it with them:
+
+| Slice | Who notices the day it ships | What they see |
+|---|---|---|
+| Real PoA verification | A customer whose order needs PoA | Their document is checked and the order continues |
+
+Name a person in their role: a buyer, support, the operator who runs the system. What they see is
+in their words, with no component names.
+
+When the honest answer is "nobody", the slice is horizontal: move its work into the first slice
+that needs it, and fill the table again. Only the first slice may keep "nobody", when it buys
+learning; its row then names the question it answers.
+
+Done when every slice after the first names a person and what they see.
+
+---
+
 # Prefer postponing complexity
 
 Do not ask:
@@ -469,7 +488,7 @@ Prefer an order that optimizes for:
 4. coherent working states
 5. small increments
 
-When an external integration or architectural assumption represents significant uncertainty, an early slice may prioritize learning even if it delivers little user-visible value.
+When an external integration or architectural assumption represents significant uncertainty, the first slice may prioritize learning even if it delivers little user-visible value.
 
 Make that rationale explicit.
 
@@ -497,6 +516,8 @@ Briefly describe the Current State and Target State relevant to this plan.
 ## Slicing Strategy
 
 Briefly explain the chosen thin path and why the slices are ordered this way.
+
+The "Who notices" table.
 
 ## Slice 1 — <capability>
 
