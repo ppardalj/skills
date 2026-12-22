@@ -1,0 +1,34 @@
+{
+  "eyebrow": "Tienda de discos · ejemplo con todos los bloques",
+  "question": "¿Avisamos por correo cuando un disco agotado vuelve?",
+  "context": [
+    {"text": "Marta quiso un vinilo agotado y no volvió a mirar."},
+    {"heading": "Lo que pasó en noviembre"},
+    {"figures": [
+      {"value": "41 de 120", "label": "discos repuestos siguen sin venderse", "tone": "bad",
+       "counts": "discos repuestos en noviembre sin ninguna venta después", "excludes": "los de segunda mano"},
+      {"value": 17, "label": "clientes preguntaron por uno", "counts": "correos recibidos en noviembre",
+       "excludes": "las llamadas"}
+    ]},
+    {"before_after": {
+      "before_title": "Hoy",
+      "before": ["El disco vuelve", {"text": "Nadie se entera", "mark": "bad"}],
+      "after": ["El disco vuelve", "Sale un correo", {"text": "Marta lo compra", "mark": "ok"}]
+    }},
+    {"table": {"head": ["", "Hoy", "Con A"],
+               "rows": [["Avisar a un cliente", {"text": "A mano", "mark": "bad"}, {"text": "Solo", "mark": "ok"}]]}},
+    {"html": "<p>Un bloque <code>html</code> va tal cual.</p>"},
+    {"text": "el correo lleva un enlace para **no recibir más**.", "lead": "Detalle:", "muted": true}
+  ],
+  "options": [
+    {"key": "A", "title": "Avisar", "recommended": true, "means": "Quien lo pidió recibe un correo ese día."},
+    {"key": "B", "title": "Dejarlo", "means": "El cliente se entera si vuelve a mirar."}
+  ],
+  "why": "ya sabemos quién los quería.",
+  "if_no_answer": "la B.",
+  "quiz": [
+    {"q": "¿Qué pasa si vuelve una sola copia y la pidieron tres?",
+     "choices": ["Se reserva para el primero", "Los tres reciben el correo", "No se avisa a nadie"],
+     "right": 1, "why": "el aviso no reserva nada."}
+  ]
+}
