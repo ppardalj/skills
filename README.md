@@ -7,7 +7,11 @@ consumed directly from GitHub, no install scripts.
 
 ## Contents
 
-Each directory under `skills/` is a skill with its `SKILL.md`.
+Each directory under `skills/` is a skill with its `SKILL.md`. A script or template that serves one
+skill lives in that skill's directory.
+
+`hooks/` holds the plugin's hooks. `refuse-hook-skips` acts in every session with the plugin enabled:
+it refuses an agent's command that skips a repo's git hooks (`--no-verify` and the like).
 
 ## Install (once per machine)
 
@@ -38,6 +42,12 @@ claude plugin marketplace remove ppardalj-skills
 Create a new directory under `skills/` with its `SKILL.md`, bump `version` in
 `.claude-plugin/plugin.json`, and push. Installed copies pick it up once they
 [pick up changes](#install-once-per-machine).
+
+## Tests
+
+```bash
+python3 -m unittest discover -s tests
+```
 
 ## Secrets
 
