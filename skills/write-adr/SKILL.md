@@ -76,8 +76,10 @@ reading it from the price list, is the ADR.
 ### 1. Find the decisions already taken
 
 Settle the [repo's convention](#the-repos-convention). List the decisions with the index script or
-doc the repo names; without one, list every ADR folder and read each ADR's title, status and
-summary. Read in full every ADR that touches the topic. Then grep the repo's docs (tech specs,
+doc the repo names; without one, run `scripts/adr-index`, in this skill's directory, from the repo
+(`--workspace <dir>` covers every repo checked out in a folder). ADRs it cannot find, because the
+repo names them otherwise, you list and read by title, status and summary. Read in full every ADR
+that touches the topic. Then grep the repo's docs (tech specs,
 design docs, domain docs) for the topic, under every name the domain uses for it.
 
 Done when you can name the folder, filename, format and status words a new ADR would take, every
