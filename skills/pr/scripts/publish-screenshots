@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Publishes the screenshots of a PR and prints the Markdown for its description, leaving nothing in
+# the PR's branch.
+#
+# Usage:
+#   publish-screenshots <image.png>...    from inside the repo, on the PR's branch
+#
+# The images go to the branch pr-assets/<current branch> of origin, which shares no history with the
+# code. The links name the commit, so they keep showing the same image after a later publish. Look at
+# each image before publishing it. The working tree, the index and the current branch stay as they are.
+set -euo pipefail
+
+usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; }
+die() { echo "publish-screenshots: $1" >&2; exit 1; }
+
+case "${1:-}" in
+    -h | --help) usage; exit 0 ;;
+    '' | -*) usage >&2; exit 2 ;;
+esac
+
+names=()
+for file in "$@"; do
+    [ -f "$file" ] || die "no such image: $file"
+    name=$(basename "$file")
+    [[ "$name" =~ ^[A-Za-z0-9._-]+\.png$ ]] || die "an image is a .png named with letters, digits, dots, - and _ (got $name)"
+    case " ${names[*]:-} " in *" $name "*) die "two images are called $name" ;; esac
+    names+=("$name")
+done
+
+branch=$(git branch --show-current)
+[ -n "$branch" ] || die "check out the PR's branch first"
+repo=$(git config --get remote.origin.url | sed -E 's#/$##; s#\.git$##; s#^.*[:/]([^/:]+/[^/]+)$#\1#')
+[[ "$repo" =~ ^[^/]+/[^/]+$ ]] || die "origin is not a GitHub repo"
+ref="refs/heads/pr-assets/$branch"
+parent=$(git ls-remote origin "$ref" | cut -f1)
+
+# An index of its own: the branch's, and what is staged in it, stay as they are.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export GIT_INDEX_FILE="$tmp/index"
+if [ -n "$parent" ]; then
+    git fetch -q origin "$parent"
+    git read-tree "$parent"
+fi
+for file in "$@"; do
+    blob=$(git hash-object -w -- "$file")
+    git update-index --add --cacheinfo "100644,$blob,$(basename "$file")"
+done
+commit=$(git commit-tree "$(git write-tree)" ${parent:+-p "$parent"} -m "chore: screenshots for $branch")
+unset GIT_INDEX_FILE
+git push -q origin "$commit:$ref"
+
+for name in "${names[@]}"; do
+    echo "![${name%.png}](https://github.com/$repo/blob/$commit/$name?raw=true)"
+done

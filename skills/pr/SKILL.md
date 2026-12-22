@@ -26,17 +26,10 @@ what changed and why, shown more than told, and what can go wrong when it merges
   emails): run the app as the repo's docs say, or use the environment the change is deployed to,
   and capture each new or changed screen with a headless browser (Playwright `page.screenshot`)
   or the harness's browser tools. Before (from `<base>`) and after for a changed screen, after
-  only for a new one; realistic data, cropped to the area that changed. Push them to their own
-  orphan branch so the PR branch stays clean:
-
-  ```sh
-  git worktree add --orphan -b pr-assets/<branch> <tmpdir>
-  cp <screenshots> <tmpdir>/ && git -C <tmpdir> add . && git -C <tmpdir> commit -m "chore: screenshots for <branch>"
-  git -C <tmpdir> push -u origin pr-assets/<branch> && git worktree remove <tmpdir>
-  ```
-
-  Each image's URL is `https://github.com/<owner>/<repo>/blob/<assets-commit-sha>/<file>?raw=true`
-  (renders for anyone with access, private repos included). When the screen cannot be captured,
+  only for a new one; realistic data, cropped to the area that changed. Look at each image, then
+  publish them with `scripts/publish-screenshots <image.png>...`, in this skill's directory, run from
+  the PR's worktree. It pushes them to a branch of their own, so the PR branch stays clean, and prints
+  the Markdown to paste. When the screen cannot be captured,
   say why and give the steps to see it by hand: URL, user, data.
 
 Done when you can say in two sentences what the reviewer will see change and what the merge risks,
