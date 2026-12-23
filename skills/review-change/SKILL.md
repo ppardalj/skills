@@ -29,7 +29,8 @@ git diff <base ref>...<head sha>
 ```
 
 `<base>` is the one given, else the PR's, else the mainline PRs target. The base ref is
-`origin/<base>`; with no remote, the local branch. If `git check-ignore -q .claude/worktrees/x` fails,
+`origin/<base>`; with no remote, the local branch. A branch that was never pushed: fetch only the base,
+and review the local one. If `git check-ignore -q .claude/worktrees/x` fails,
 add `.claude/worktrees/` to `.git/info/exclude`. A `review-…` worktree already there is left over from
 an earlier review: remove it first, as in step 5. The user's checkout stays as it is.
 
@@ -74,7 +75,8 @@ narrowest check that would show it: the one the `verify` skill names for that ri
 tests. A check that CI ran green on this same commit counts; do not repeat it.
 
 - **A test that guards a risk is tried too.** Break the line it protects, in the worktree, and see it go
-  red; then restore the line. One that stays green guards nothing, and that is a `tests` finding.
+  red; then restore the line. Make sure the run used the broken line and not a cached build (in Python,
+  `PYTHONDONTWRITEBYTECODE=1` after clearing `__pycache__`). One that stays green guards nothing, and that is a `tests` finding.
 - **A failure belongs to someone.** Run the same check on the base: red there too, it is not the
   change's. A failure of the machine (ports, Docker, memory) is shown with the command that proves it.
   Neither counts against the change, but the risk stays without evidence.
