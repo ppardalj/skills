@@ -1,4 +1,4 @@
-<!-- The pieces card.html and retro.html are built from. scripts/report fills each $slot with
+<!-- The pieces card.html, retro.html and board.html are built from. scripts/report fills each $slot with
      HTML-escaped data; a part starts at its "part:" line and ends at the next one. -->
 <!-- part: text -->
 <p>$lead$text</p>
@@ -54,3 +54,23 @@ $why_not_stronger<p class="m">Dónde: $where</p></div></details>
 <p class="m"><b>Por qué no algo más fuerte.</b> $why</p>
 <!-- part: retro-lead -->
 <p>$lead</p>
+<!-- part: waiting-first -->
+<div class="w1"><b>$title</b><p>$lost</p>$since</div>
+<!-- part: waiting-rest -->
+<div class="w"><b>$title</b> <span class="m">$lost</span>$since</div>
+<!-- part: waiting-none -->
+<p>Nada. Todo lo demás avanza sin ti.</p>
+<!-- part: since -->
+<p class="m">Desde: $since</p>
+<!-- part: board-column -->
+<div class="kc"><h3>$name</h3>$held$moving</div>
+<!-- part: board-card -->
+<div class="k"><div>$title</div>$who$note</div>
+<!-- part: board-who -->
+<div class="tone-warn">Espera a: $who</div>
+<!-- part: board-note -->
+<div class="m">$note</div>
+<!-- part: board-moving -->
+<details><summary>$count sin esperar a nadie</summary>$cards</details>
+<!-- part: board-empty -->
+<p class="m">Vacío</p>

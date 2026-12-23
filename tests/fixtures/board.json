@@ -1,0 +1,13 @@
+{
+  "eyebrow": "Tienda de discos · lo que ha pasado esta tarde",
+  "title": "Dos cambios publicados y dos decisiones tuyas",
+  "waiting": [
+    {"title": "¿Avisamos por correo cuando un disco vuelve?", "lost": "Ese aviso está parado.", "since": "hoy, 17:40"},
+    {"title": "¿Cobramos el envío a Canarias?", "lost": "Tres pedidos esperan."}
+  ],
+  "columns": [
+    {"name": "En marcha", "cards": [{"title": "El aviso de disco repuesto", "waits_on": "ti"}, {"title": "El buscador entiende <acentos>"}]},
+    {"name": "En revisión", "cards": []},
+    {"name": "Publicado", "cards": [{"title": "El carrito cobra todas las copias", "note": "Comprobado en producción"}, {"title": "La portada carga antes"}]}
+  ]
+}

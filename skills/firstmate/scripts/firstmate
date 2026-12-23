@@ -1,0 +1,452 @@
+#!/usr/bin/env python3
+"""The firstmate's fixed rules: what this project lets it do alone, the merge that obeys them, the
+session log and the list of decisions that wait for the user.
+
+Usage:
+  firstmate project                         the project's stage and what it allows today
+  firstmate merge <PR> --reviewed <sha> [--approved "<the user's words>"] [--dry-run]
+  firstmate log "<what happened>" [--close]
+  firstmate ask <entry.json | ->
+  firstmate list [--all] [--json]
+  firstmate close <id> (--answered "<the user's words>" | --dropped "<why>")
+
+project reads .firstmate.md from the remote's default branch, never from the working tree, so only what
+was merged counts (its format: PROJECT.md of the firstmate skill). No file means the stage `live`.
+
+merge merges one PR, or says why not and changes nothing. Always: open, not a draft, its head is the
+reviewed commit, no conflict, no check red or running. And, unless the user approved this PR (--approved): some check
+passed (or the project says `checks: none`), the stage lets the firstmate merge,
+it goes into the project's branch, it comes from no fork, and it touches neither .firstmate.md nor a path
+in `waits`. The default branch is also open to it with --approved, or to the release of the project's
+branch when the stage publishes. A change of .firstmate.md goes in a PR of its own, into the default
+branch, and only when the new file is valid. No branch is deleted: that
+is the repo's own setting.
+
+log appends a line with the clock's time to the open session's log, and starts one when none is open;
+--close ends the session. ask adds a decision: {question, lost_today, recommended, source}, all text, and
+optionally key (text), urgent (true), options ([text]) and figures ([{value, label, counts, excludes}],
+only measured ones). list prints the open ones, the next first.
+
+State lives in ~/.local/state/firstmate/<project>/ ($FIRSTMATE_DIR moves the folder), outside any repo.
+Exit 0 done, 1 not allowed or not possible, 2 the call, the file or the entry is wrong. Needs git and
+gh. Python 3.9 or later, standard library only.
+"""
+
+import argparse
+import contextlib
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import date, datetime
+from pathlib import Path
+
+FILE = ".firstmate.md"
+STAGES = {"no-users": (True, True), "staging": (True, False), "live": (False, False)}  # (merges, publishes)
+KEYS = ("stage", "until", "branch", "waits", "agents", "merge", "checks")
+METHODS = ("merge", "squash", "rebase")
+AGENTS = 3
+SKELETON = """# Firstmate session {day}
+
+## Mandate
+The user's words for this session: what to take, how long, whether they can be asked.
+
+## Rules set this session, and why
+
+## Tickets
+| Ticket | Agent | Stage | PR | Verdict | Waits on |
+|---|---|---|---|---|---|
+
+## Findings
+What went wrong or cost too much, each with the change it suggests.
+
+## Next session
+What is left half done, the checks due and when, the first decision to bring.
+
+## Log
+"""
+
+
+class Stop(Exception):
+    def __init__(self, message, hint="", code=2):
+        super().__init__(message)
+        self.hint, self.code = hint, code
+
+
+def run(*cmd, check=True):
+    try:
+        done = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
+    except FileNotFoundError:
+        raise Stop(f"{cmd[0]} is not installed", code=1) from None
+    if check and done.returncode:
+        raise Stop(f"{' '.join(cmd[:4])}: {done.stderr.strip() or 'failed'}", code=1)
+    return done.stdout.strip() if check else done
+
+
+# --- the project ---------------------------------------------------------------------------------
+
+def parse(text):
+    """(front matter, prose) of a .firstmate.md; Stop names what is wrong."""
+    found = re.match(r"---\r?\n(.*?)\r?\n---\r?\n?(.*)\Z", text, re.S)
+    if not found:
+        raise Stop(f"{FILE} has no front matter", "it opens with ---, `stage: …`, ---")
+    conf = {}
+    for line in filter(str.strip, found[1].splitlines()):
+        key, sep, value = line.partition(":")
+        key, value = key.strip(), re.sub(r"\s+#.*", "", value).strip()
+        if key not in KEYS or not sep or not value or key in conf:
+            raise Stop(f"{FILE}: wrong line {line.strip()!r}", f"each is `key: value`, once; keys: {', '.join(KEYS)}")
+        conf[key] = value
+    if conf.get("stage") not in STAGES:
+        raise Stop(f"{FILE}: stage must be one of {', '.join(STAGES)}")
+    if conf["stage"] == "no-users":
+        try:
+            conf["until"] = date.fromisoformat(conf["until"])
+        except (KeyError, ValueError):
+            raise Stop(f"{FILE}: no-users needs `until: YYYY-MM-DD`, the day it stops holding") from None
+    elif "until" in conf:
+        raise Stop(f"{FILE}: `until` goes only with the stage no-users")
+    if conf["stage"] == "staging" and "branch" not in conf:
+        raise Stop(f"{FILE}: staging needs `branch: …`, the one that deploys to the test environment")
+    if not re.fullmatch(r"[1-9]\d?", conf.get("agents", str(AGENTS))):
+        raise Stop(f"{FILE}: agents must be a number from 1 to 99")
+    if conf.get("merge", "merge") not in METHODS:
+        raise Stop(f"{FILE}: merge must be one of {', '.join(METHODS)}")
+    if conf.get("checks", "none") != "none":
+        raise Stop(f"{FILE}: checks takes only `none`, for a project without CI")
+    conf["waits"] = [w.strip() for w in conf["waits"].split(",")] if "waits" in conf else []
+    for w in conf["waits"]:
+        if not re.fullmatch(r"[^\"'\[\]{}!\\]+", w) or w.startswith(("/", "./")) or ".." in w.split("/"):
+            raise Stop(f"{FILE}: `waits` does not understand {w!r}", "paths from the root, like src/pay/ or *.tf, "
+                       "separated by commas, without quotes or brackets")
+    return conf, found[2].strip()
+
+
+def project(today, repair=False):
+    """What the remote's default branch says this project allows today. With `repair`, a wrong file counts
+    as none, so the user can approve the PR that mends it."""
+    head = re.search(r"^ref: refs/heads/(\S+)\s+HEAD\n([0-9a-f]{40,})\s+HEAD$",
+                     run("git", "ls-remote", "--symref", "origin", "HEAD"), re.M)
+    if not head:
+        raise Stop("cannot tell the remote's default branch", "git ls-remote --symref origin HEAD", 1)
+    # By its full name, since a tag may share it, and by its commit, since FETCH_HEAD is anybody's.
+    default, at = head[1], head[2]
+    run("git", "fetch", "-q", "origin", f"refs/heads/{default}")
+    out = {"stage": "live", "why": "", "branch": default, "default": default, "waits": [], "idle": [],
+           "agents": AGENTS, "merge": None, "checks": None, "notes": ""}
+    if not run("git", "ls-tree", "--name-only", "--full-tree", at, FILE):
+        out["why"] = f"{default} has no {FILE}, so everything waits for the user; PROJECT.md says how to write it"
+    else:
+        try:
+            conf, out["notes"] = parse(run("git", "show", f"{at}:{FILE}"))
+        except Stop:
+            if not repair:
+                raise
+            conf = {"stage": "live", "waits": []}
+        out.update(stage=conf["stage"], branch=conf.get("branch", default), agents=int(conf.get("agents", AGENTS)),
+                   merge=conf.get("merge"), checks=conf.get("checks"), waits=conf["waits"])
+        tracked = run("git", "ls-tree", "-r", "-z", "--name-only", "--full-tree", at).split("\0")
+        out["idle"] = [w for w in out["waits"] if not any(touches(f, [w]) for f in tracked)]
+        if conf["stage"] == "no-users":
+            left = (conf["until"] - today).days
+            if left < 0:
+                out.update(stage="live", why=f"no-users ended on {conf['until']}: ask the user whether anybody uses "
+                                             "it yet, and renew the date or change the stage")
+            else:
+                out["why"] = f"no-users until {conf['until']}, {left} days left"
+    out["may_merge"], out["may_publish"] = STAGES[out["stage"]]
+    return out
+
+
+def cmd_project(args):
+    p = project(date.today())
+    if args.json:
+        print(json.dumps(p, ensure_ascii=False, indent=2))
+        return
+    print(f"stage: {p['stage']}" + (f" ({p['why']})" if p["why"] else ""))
+    print(f"merges alone: {'yes, into ' + p['branch'] if p['may_merge'] else 'no, the user approves each PR'}")
+    print(f"publishes alone: {'yes' if p['may_publish'] else 'no, the user publishes'}")
+    print(f"always waits: {', '.join([FILE, *p['waits']])}\nagents at once: {p['agents']}")
+    if p["idle"]:
+        print(f"warning: `waits` matches no file today with {', '.join(p['idle'])}: is it well written?")
+    if p["notes"]:
+        print("\n" + p["notes"])
+
+
+# --- the merge -----------------------------------------------------------------------------------
+
+def touches(path, patterns):
+    """Whether a pattern covers the path. In doubt it does: `*` crosses folders, a name without a folder
+    counts at any depth, and a pattern that names a folder covers all it holds."""
+    for p in patterns:
+        p = p.rstrip("/")
+        parts = re.split(r"(\*\*/|\*+|\?)", p if "/" in p else "**/" + p)
+        regex = "".join({"**/": "(?:.*/)?", "?": "."}.get(x) or (".*" if x.startswith("*") else re.escape(x)) for x in parts)
+        if re.fullmatch(regex + "(?:/.*)?", path, re.S):
+            return True
+    return False
+
+
+def not_green(checks, needs_one):
+    """Why the checks do not count as green, or nothing."""
+    states = [(c.get("name") or c.get("context"), (c.get("conclusion") or c.get("state") or c.get("status") or "?").upper())
+              for c in checks or []]
+    red = [f"{name}: {state.lower()}" for name, state in states if state not in ("SUCCESS", "NEUTRAL", "SKIPPED")]
+    if red:
+        return "checks not green: " + ", ".join(red)
+    if needs_one and not any(state == "SUCCESS" for _, state in states):
+        return f"no check has passed on its head (a project without CI says `checks: none` in {FILE})"
+    return ""
+
+
+def refusals(p, pr, files, reviewed, approved):
+    """Why this PR cannot be merged now, or cannot without the user."""
+    no = []
+    if pr["state"] != "OPEN" or pr["isDraft"]:
+        no.append("it is a draft" if pr["isDraft"] else f"it is {pr['state'].lower()}")
+    if len(reviewed) < 7 or not pr["headRefOid"].startswith(reviewed):
+        no.append(f"its head is {pr['headRefOid'][:8]}, not the reviewed {reviewed[:8]}: review it again")
+    release = p["may_publish"] and pr["headRefName"] == p["branch"]
+    if pr["baseRefName"] not in ([p["branch"], p["default"]] if approved or release else [p["branch"]]):
+        no.append(f"it goes into {pr['baseRefName']}, not {p['branch']}")
+    if pr["mergeable"] != "MERGEABLE":
+        no.append("it has conflicts" if pr["mergeable"] == "CONFLICTING" else "GitHub has not said yet whether it merges")
+    red = not_green(pr["statusCheckRollup"], p["checks"] != "none" and not approved)
+    if red:
+        no.append(red)
+    if FILE in files and set(files) != {FILE}:
+        no.append(f"it changes {FILE} along with other files: that goes in a PR of its own")
+    if FILE in files and pr["baseRefName"] != p["default"]:
+        no.append(f"{FILE} counts only in {p['default']}: open its PR into it")
+    if approved:
+        return no
+    if not p["may_merge"]:
+        no.append(f"the user approves each PR in the stage {p['stage']}" + (f" ({p['why']})" if p["why"] else ""))
+    if pr["isCrossRepository"]:
+        no.append("it comes from a fork, so it waits for the user")
+    held = [f for f in files if touches(f, [FILE, *p["waits"]])]
+    if held:
+        no.append("it touches what always waits for the user: " + ", ".join(held[:5]))
+    return no
+
+
+def cmd_merge(args):
+    if args.approved is not None and not args.approved.strip():
+        raise Stop("--approved needs the user's words about this PR")
+    p = project(date.today(), repair=bool(args.approved))
+    wanted = "number,url,title,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,isCrossRepository,statusCheckRollup,changedFiles"
+    pr = json.loads(run("gh", "pr", "view", args.pr, "--json", wanted))
+    number = str(pr["number"])
+    names = [json.loads(line) for line in run("gh", "api", f"repos/{{owner}}/{{repo}}/pulls/{number}/files", "--paginate",
+                                              "--jq", ".[] | [.filename, .previous_filename] | @json").splitlines()]
+    files = [f for pair in names for f in pair if f]
+    no = refusals(p, pr, files, args.reviewed, args.approved)
+    if FILE in files and not no:
+        new = run("gh", "api", f"repos/{{owner}}/{{repo}}/contents/{FILE}?ref={pr['headRefOid']}",
+                  "-H", "Accept: application/vnd.github.raw", check=False)
+        if new.returncode:
+            raise Stop(f"#{number} not merged: cannot read its {FILE}", "to remove the file, the user merges on GitHub", 1)
+        try:
+            parse(new.stdout)
+        except Stop as e:
+            raise Stop(f"#{number} not merged, its new file is wrong: {e}", e.hint, 1) from None
+    if len(names) != pr["changedFiles"] and not args.approved:
+        no.append(f"GitHub lists {len(names)} of its {pr['changedFiles']} files, so what it touches is unknown")
+    if no:
+        raise Stop(f"#{number} not merged: " + "; ".join(no), code=1)
+    if args.dry_run:
+        print(f"#{number} can be merged into {pr['baseRefName']}")
+        return
+    method = p["merge"] or run("gh", "repo", "view", "--json", "viewerDefaultMergeMethod",
+                               "--jq", ".viewerDefaultMergeMethod").lower()
+    run("gh", "pr", "merge", number, "--" + method, "--match-head-commit", pr["headRefOid"])
+    if run("gh", "pr", "view", number, "--json", "state", "--jq", ".state") != "MERGED":
+        raise Stop(f"#{number} is not merged yet: GitHub may have queued it", f"gh pr view {number}", 1)
+    who = f"approved by the user: {args.approved.strip()!r}" if args.approved else f"alone, stage {p['stage']}"
+    ran = "" if any((c.get("conclusion") or c.get("state")) == "SUCCESS" for c in pr["statusCheckRollup"] or []) else ", no check ran"
+    print(add_line(" ".join(f"merged {pr['url']} into {pr['baseRefName']} at {pr['headRefOid'][:8]}, {who}{ran}".split())))
+
+
+# --- the session log -----------------------------------------------------------------------------
+
+def base():
+    return Path(os.environ.get("FIRSTMATE_DIR") or Path.home() / ".local/state/firstmate")
+
+
+def home():
+    """The folder of this project, the same from any of its worktrees."""
+    url = run("git", "remote", "get-url", "origin", check=False).stdout.strip()
+    if url:
+        name = "-".join(re.split(r"[/:\\]", re.sub(r"\.git$", "", url.rstrip("/")))[-2:])
+    else:
+        name = Path(run("git", "rev-parse", "--path-format=absolute", "--git-common-dir")).parent.name
+    return base() / re.sub(r"[^\w.-]", "_", name)
+
+
+def one_line(text, what):
+    if not text.strip() or len(text.strip().splitlines()) > 1:
+        raise Stop(f"{what} is one line, not empty")
+    return text.strip()
+
+
+def add_line(text, close=False):
+    """Appends to the open session's log, the last section of its file."""
+    folder, now = home() / "sessions", datetime.now()
+    folder.mkdir(parents=True, exist_ok=True)
+    with locked(folder.parent):
+        last = max(folder.glob("*.md"), default=None)
+        body = last.read_text(encoding="utf-8") if last else ""
+        if not last or re.search(r"^- \S+ \S+ CLOSED: .*\Z", body.rstrip("\n"), re.M):
+            last = folder / f"{now:%Y-%m-%d-%H%M%S}.md"
+            body = SKELETON.format(day=f"{now:%Y-%m-%d}")
+        line = f"- {now:%Y-%m-%d %H:%M} {'CLOSED: ' if close else ''}{text}"
+        last.write_text(body.rstrip("\n") + "\n" + line + "\n", encoding="utf-8")
+    return f"{line}\nlog: {last}"
+
+
+def cmd_log(args):
+    print(add_line(one_line(args.text, "the entry"), args.close))
+
+
+# --- the decisions -------------------------------------------------------------------------------
+
+@contextlib.contextmanager
+def locked(folder):
+    """Several agents write at once; Windows has no fcntl, and goes without."""
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / ".lock", "w") as f:
+        with contextlib.suppress(ImportError):
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def decisions(folder):
+    """{id: entry}, each with `closed`: None or {outcome, words, at}."""
+    path, out = folder / "decisions.jsonl", {}
+    for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
+        event = json.loads(line)
+        if event["op"] == "ask":
+            out[event["id"]] = {**event["entry"], "id": event["id"], "since": event["at"][:10], "closed": None}
+        else:
+            out[event["id"]]["closed"] = {k: event[k] for k in ("outcome", "words", "at")}
+    return out
+
+
+def append(folder, event):
+    with open(folder / "decisions.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(event, ensure_ascii=False) + "\n")
+
+
+def check_entry(e):
+    need = {"question": "the decision, one line", "lost_today": "what is lost or stopped until it is taken",
+            "recommended": "the answer you recommend, and why", "source": "who asks: the ticket's key, or firstmate"}
+    if not isinstance(e, dict):
+        raise Stop("the entry must be a JSON object")
+    for key, what in need.items():
+        if not isinstance(e.get(key), str) or not e[key].strip():
+            raise Stop(f"{key}: missing: {what}")
+    one_line(e["question"], "question")
+    unknown = set(e) - set(need) - {"figures", "options", "key", "urgent"}
+    if unknown:
+        raise Stop(f"{sorted(unknown)[0]}: unknown field")
+    if not isinstance(e.get("urgent", False), bool) or not isinstance(e.get("key", ""), str):
+        raise Stop("urgent is true or false; key is a string")
+    if not (isinstance(e.get("options", []), list) and all(isinstance(o, str) and o.strip() for o in e.get("options", []))):
+        raise Stop("options: must be a list of strings")
+    figures = e.get("figures", [])
+    if not isinstance(figures, list):
+        raise Stop("figures: must be a list")
+    for i, f in enumerate(figures):
+        if not isinstance(f, dict) or not all(str(f.get(k) or "").strip() for k in ("value", "label", "counts", "excludes")):
+            raise Stop(f"figures[{i}]: needs value, label, counts (what it counts) and excludes (what it leaves out)")
+    return e
+
+
+def cmd_ask(args):
+    try:
+        entry = json.loads(sys.stdin.read() if args.entry == "-" else Path(args.entry).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise Stop(f"cannot read {args.entry}: {e}", "a JSON file, or - for stdin") from None
+    check_entry(entry)
+    folder = home()
+    with locked(folder):
+        new = f"D{len(decisions(folder)) + 1}"
+        append(folder, {"op": "ask", "id": new, "at": datetime.now().isoformat(timespec="minutes"), "entry": entry})
+    print(new)
+
+
+def cmd_close(args):
+    outcome = "answered" if args.answered is not None else "dropped"
+    words, folder = (args.answered or args.dropped or "").strip(), home()
+    if not words:
+        raise Stop(f"--{outcome} needs {'the words of the user' if outcome == 'answered' else 'the reason'}")
+    with locked(folder):
+        entry = decisions(folder).get(args.id)
+        if not entry or entry["closed"]:
+            raise Stop(f"{args.id} is {'already closed' if entry else 'not on the list'}", "firstmate list")
+        append(folder, {"op": "close", "id": args.id, "outcome": outcome, "words": words,
+                        "at": datetime.now().isoformat(timespec="minutes")})
+    print(f"{args.id} {outcome}")
+
+
+def cmd_list(args):
+    folders = sorted(p.parent for p in base().glob("*/decisions.jsonl")) if args.all else [home()]
+    rows = [{"project": f.name, **{k: v for k, v in d.items() if k != "closed"}}
+            for f in folders for d in decisions(f).values() if not d["closed"]]
+    rows.sort(key=lambda d: (not d.get("urgent", False), d["since"]))
+    if args.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return
+    for d in rows:
+        print("\t".join([*([d["project"]] if args.all else []), d["id"], d["since"],
+                         "urgent" if d.get("urgent") else "-", d.get("key") or "-", d["question"]]))
+    if not rows:
+        print("no decision waits for the user")
+
+
+# --- the command line ----------------------------------------------------------------------------
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog="firstmate", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def add(name, does, summary):
+        s = sub.add_parser(name, help=summary, description=summary)
+        s.set_defaults(does=does)
+        return s
+
+    s = add("project", cmd_project, "the project's stage and what it lets the firstmate do alone")
+    s.add_argument("--json", action="store_true")
+    s = add("merge", cmd_merge, "merges a PR if the project's rules allow it; otherwise says why not")
+    s.add_argument("pr", metavar="PR")
+    s.add_argument("--reviewed", required=True, metavar="SHA", help="the commit the reviewer approved")
+    s.add_argument("--approved", metavar="WORDS", help="the user's own yes to this PR, verbatim")
+    s.add_argument("--dry-run", action="store_true")
+    s = add("log", cmd_log, "adds a line, with the time, to the session's log")
+    s.add_argument("text")
+    s.add_argument("--close", action="store_true", help="end the session with this line")
+    s = add("ask", cmd_ask, "puts a decision on the user's list")
+    s.add_argument("entry", help="a JSON file, or - for stdin")
+    s = add("list", cmd_list, "the decisions that wait for the user, the next first")
+    s.add_argument("--all", action="store_true", help="of every project")
+    s.add_argument("--json", action="store_true")
+    s = add("close", cmd_close, "takes a decision off the list")
+    s.add_argument("id")
+    how = s.add_mutually_exclusive_group(required=True)
+    how.add_argument("--answered", metavar="WORDS", help="the user's answer, verbatim")
+    how.add_argument("--dropped", metavar="WHY", help="why it left without them")
+
+    args = parser.parse_args(argv)
+    try:
+        args.does(args)
+    except Stop as e:
+        print(f"error: {e}" + (f"\nhint: {e.hint}" if e.hint else ""))
+        return e.code
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

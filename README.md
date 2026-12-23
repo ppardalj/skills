@@ -14,6 +14,9 @@ skill lives in that skill's directory.
 `ppardalj:implementer` takes a specified slice to an open PR, and `ppardalj:reviewer` gives the verdict on a
 change it did not write.
 
+`skills/firstmate` leads those two through a project's tickets. What it may merge and publish alone is each
+project's choice, in a `.firstmate.md` at its root: [the format](skills/firstmate/PROJECT.md).
+
 `hooks/` holds the plugin's hooks. `refuse-hook-skips` acts in every session with the plugin enabled:
 it refuses an agent's command that skips a repo's git hooks (`--no-verify` and the like).
 

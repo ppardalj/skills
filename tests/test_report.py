@@ -242,10 +242,10 @@ class ChangesLiveInTheTemplates(Case):
     def test_the_examples_of_the_reference_render(self):
         reference = (SKILL / "REFERENCE.md").read_text(encoding="utf-8")
         examples = re.findall(r"```json\n(.*?)```", reference, re.S)
-        self.assertEqual(len(examples), 2)
+        self.assertEqual(len(examples), 3)
         for example in examples:
             data = json.loads(example)
-            kind = "retro" if "items" in data else "card"
+            kind = "retro" if "items" in data else "board" if "columns" in data else "card"
             proc, _ = self.render(kind, data)
             self.assertEqual(proc.returncode, 0, proc.stdout)
 
@@ -268,7 +268,7 @@ class Contract(Case):
     def test_help_as_json(self):
         help_ = json.loads(run("--help", "--json").stdout)
         self.assertEqual(set(help_), {"usage", "commands", "flags", "examples"})
-        self.assertEqual([c["name"] for c in help_["commands"]], ["card", "retro"])
+        self.assertEqual([c["name"] for c in help_["commands"]], ["card", "retro", "board"])
         self.assertGreaterEqual(len(help_["examples"]), 2)
 
     def test_bad_arguments_exit_2_and_write_nothing(self):
@@ -288,6 +288,31 @@ class Contract(Case):
         self.assertEqual(proc.returncode, 1, proc.stdout)
         self.assertIn("nonexistent", proc.stdout)
         self.assertIsNone(page)
+
+
+class BoardRenders(Case):
+    def test_what_waits_comes_first_and_what_advances_is_folded(self):
+        proc, page = self.render("board", "board.json")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("waiting: 2", proc.stdout)
+        self.assertIn("<h2>Te esperan: 2</h2>", page)
+        self.assertEqual((page.count('class="w1"'), page.count('class="w"')), (1, 1))
+        self.assertLess(page.index("¿Avisamos"), page.index("El tablero"))
+        self.assertIn('<div>El aviso de disco repuesto</div><div class="tone-warn">Espera a: ti</div>', page)
+        self.assertIn("<summary>1 sin esperar a nadie</summary>", page)
+        self.assertIn("<summary>2 sin esperar a nadie</summary>", page)
+        self.assertIn("&lt;acentos&gt;", page)
+        self.assertEqual(page.count("Vacío"), 1)
+
+    def test_nothing_waiting_is_said(self):
+        _, page = self.render("board", {**fixture("board.json"), "waiting": []})
+        self.assertIn("Nada. Todo lo demás avanza sin ti.", page)
+
+    def test_a_wrong_card_is_named(self):
+        data = fixture("board.json")
+        data["columns"][0]["cards"][0]["waits_on"] = ""
+        self.assertRefused(self.render("board", data)[0], "columns[0].cards[0].waits_on")
+        self.assertRefused(self.render("board", {**data, "columns": []})[0], "columns")
 
 
 if __name__ == "__main__":

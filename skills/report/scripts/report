@@ -5,8 +5,9 @@ the templates in ../templates/.
 Usage:
   report card  <data.json> [--out FILE] [--templates DIR] [--json]
   report retro <data.json> [--out FILE] [--templates DIR] [--json]
+  report board <data.json> [--out FILE] [--templates DIR] [--json]
 
-card draws a decision card, retro a retrospective. The JSON fields of each, with an example, are in
+card draws a decision card, retro a retrospective, board where things stand. The JSON fields of each, with an example, are in
 ../REFERENCE.md. Every value is HTML-escaped (**bold**, `code` and [text](https://…) are the only
 markup) except a context block {"html": …}.
 
@@ -33,10 +34,11 @@ KINDS = ("architecture", "guardrail", "tooling", "steering")  # strongest first
 CARD_WORDS = 80  # the target is about 60 words of the card's own text, the drawn context apart
 
 HELP = {
-    "usage": "report card|retro <data.json> [--out FILE] [--templates DIR] [--json]",
+    "usage": "report card|retro|board <data.json> [--out FILE] [--templates DIR] [--json]",
     "commands": [
         {"name": "card", "summary": "a decision card: question, context blocks, options, the default"},
         {"name": "retro", "summary": "a retrospective: improvements by severity, counts per kind, the decision"},
+        {"name": "board", "summary": "where things stand: what waits for the user, then a kanban naming who holds each card"},
     ],
     "flags": [
         {"flag": "--out FILE", "default": "<data>.html", "meaning": "where the page is written"},
@@ -48,6 +50,7 @@ HELP = {
     "examples": [
         "report card decision.json",
         "report retro retro.json --out ~/reports/retro.html",
+        "report board board.json",
         "report card decision.json --out decision.html --json",
         "report retro --help",
     ],
@@ -55,6 +58,7 @@ HELP = {
 SUB_HELP = {
     "card": "report card <data.json> [--out FILE] [--templates DIR] [--json]",
     "retro": "report retro <data.json> [--out FILE] [--templates DIR] [--json]",
+    "board": "report board <data.json> [--out FILE] [--templates DIR] [--json]",
 }
 
 
@@ -117,7 +121,7 @@ def build_parser():
     parser.help_data = HELP
     commands = parser.add_subparsers(dest="command", parser_class=Parser, required=True)
     parser.subs = {}
-    for name in ("card", "retro"):
+    for name in SUB_HELP:
         sub = commands.add_parser(name, prog=f"report {name}")
         sub.help_data = {**HELP, "usage": SUB_HELP[name], "commands": [],
                          "examples": [e for e in HELP["examples"] if e.startswith(f"report {name} ")]}
@@ -418,7 +422,40 @@ def render_retro(data, t):
     return page, {}
 
 
-RENDER = {"card": render_card, "retro": render_retro}
+def render_board(data, t):
+    fields(data, "", {"eyebrow": "where we are, in one line", "title": "the headline",
+                      "waiting": "what waits for the user, the first one first; [] when nothing does",
+                      "columns": "the kanban, left to right"}, ("lead", "quiz"))
+    waiting = []
+    for i, w in enumerate(items(data["waiting"], "waiting", 0)):
+        p = f"waiting[{i}]"
+        fields(w, p, {"title": "the decision, in the user's words", "lost": "what is lost or stopped until then"}, ("since",))
+        since = t.part("since", since=inline(text(w["since"], join(p, "since")))) if "since" in w else ""
+        waiting.append(t.part("waiting-rest" if i else "waiting-first", title=inline(text(w["title"], join(p, "title"))),
+                              lost=inline(text(w["lost"], join(p, "lost"))), since=since))
+    columns = []
+    for i, c in enumerate(items(data["columns"], "columns", 1, 5)):
+        p = f"columns[{i}]"
+        fields(c, p, {"name": "the state, in the user's words", "cards": "its cards; [] when empty"})
+        held, moving = [], []
+        for j, k in enumerate(items(c["cards"], join(p, "cards"), 0)):
+            q = f"{join(p, 'cards')}[{j}]"
+            fields(k, q, {"title": "what changes for whom"}, ("waits_on", "note"))
+            note = t.part("board-note", note=inline(text(k["note"], join(q, "note")))) if "note" in k else ""
+            who = t.part("board-who", who=inline(text(k["waits_on"], join(q, "waits_on")))) if "waits_on" in k else ""
+            (held if who else moving).append(t.part("board-card", title=inline(text(k["title"], join(q, "title"))),
+                                                    who=who, note=note))
+        rest = t.part("board-moving", count=len(moving), cards="".join(moving)) if moving else ""
+        columns.append(t.part("board-column", name=inline(text(c["name"], join(p, "name"))), held="".join(held),
+                              moving=rest if held or moving else t.part("board-empty")))
+    page = t.page("board.html", title=html.escape(text(data["title"], "title"), quote=False),
+                  eyebrow=inline(text(data["eyebrow"], "eyebrow")), count=len(waiting),
+                  lead=t.part("retro-lead", lead=inline(text(data["lead"], "lead"))) if "lead" in data else "",
+                  waiting="".join(waiting) or t.part("waiting-none"), columns="".join(columns), quiz=quiz(t, data))
+    return page, {"waiting": len(waiting)}
+
+
+RENDER = {"card": render_card, "retro": render_retro, "board": render_board}
 
 
 def main(argv):
@@ -427,7 +464,7 @@ def main(argv):
     if not argv:
         parser.print_help()
         return 0
-    if argv[0] not in ("card", "retro", "-h", "--help", "--json"):
+    if argv[0] not in (*SUB_HELP, "-h", "--help", "--json"):
         parser.error(f"unknown command or flag: {argv[0]}")
     args, rest = parser.parse_known_args(argv)
     if rest:
