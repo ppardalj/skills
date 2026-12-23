@@ -1,0 +1,708 @@
+#!/usr/bin/env python3
+"""Reads and changes the issues of a YouTrack instance, so no agent writes its own API calls.
+
+Usage:
+  youtrack                                    the issues of the repo's views (by default, the open ones)
+  youtrack show <KEY> [--full] [--comments N]
+  youtrack search <query> [--fields F,G] [--limit N]
+  youtrack fields <PROJECT>                   the project's fields and the values each one takes
+  youtrack comment <KEY> (<text> | --file F)
+  youtrack state <KEY> <State> [--comment TEXT]
+  youtrack close <KEY> --reason R --why TEXT [--reopen-when SIGNAL] [--duplicate-of KEY] [--state S]
+  youtrack create <PROJECT> <summary> [--description TEXT | --description-file F] [--field Name=Value]…
+                  [--field-file Name=F]… [--parent KEY] [--tag T]…
+  youtrack link <KEY> "<type>" <KEY2>
+  youtrack command "<command>" <KEY>… [--comment TEXT] [--dry-run]
+  youtrack get <api path>                     a raw read of the REST API
+
+States, fields, values and link types are the instance's own: they are asked for, never assumed.
+
+Which instance: $YOUTRACK_URL, else `url` in the `.youtrack.json` of the current directory or the
+nearest parent. Which token: with $YOUTRACK_URL, $YOUTRACK_TOKEN if set; otherwise the YOUTRACK_TOKEN
+line of ~/.config/youtrack/<host>.env. The token never follows a URL that a repo's file chose, unless
+the user keeps a file for that host. It is never printed.
+
+Prints TOON, or JSON with --json. Exit 0 done (what already held included), 1 YouTrack could not do it,
+2 the call was wrong. Python 3.9 or later, standard library only.
+"""
+
+import argparse
+import html
+import json
+import os
+import re
+import shlex
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+PROG = "youtrack"
+CONFIG = ".youtrack.json"
+CONFIG_KEYS = {"url", "projects", "views", "discard_state"}
+CUT = 1500
+HOME_LIMIT = 20
+REASONS = ("duplicate", "superseded", "not worth it", "accepted risk")
+# How instances name the state of an issue closed without doing it; `discard_state` settles any other.
+DISCARD_STATES = ("won't do", "won't fix", "wontfix", "cancelled", "canceled", "obsolete", "rejected")
+
+LINK_FIELDS = "links(direction,linkType(name,sourceToTarget,targetToSource),issues(idReadable,summary,resolved))"
+VALUE = "value(name,login,text,presentation)"
+ISSUE_FIELDS = ("idReadable,summary,description,created,resolved,tags(name),customFields(name,%s),%s,"
+                "comments(text,created,deleted,author(login))" % (VALUE, LINK_FIELDS))
+STATE_FIELDS = ("idReadable,customFields(name,value(name),"
+                "projectCustomField($type,bundle(values(name,isResolved,archived))))")
+PROJECT_FIELDS = "id,shortName,customFields($type,field(name,fieldType(valueType)),bundle(values(name,archived)))"
+
+
+class Failure(Exception):
+    """What went wrong and what fixes it. code 1: YouTrack could not do it; 2: the call was wrong."""
+
+    def __init__(self, message, hint, code=1, status=None, **extra):
+        super().__init__(message)
+        self.message, self.hint, self.code, self.status, self.extra = message, hint, code, status, extra
+
+
+def bad_call(message, hint):
+    return Failure(message, hint, code=2)
+
+
+# --- TOON: objects, primitive arrays and uniform tables, tab-delimited ---------------------------
+
+def toon_str(value):
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    s = str(value)
+    if (not s or s != s.strip() or s in ("true", "false", "null") or s[0] in "-#"
+            or re.fullmatch(r"[+-]?\d+(\.\d+)?([eE][+-]?\d+)?", s) or re.search(r'[:"\\\[\]{}\x00-\x1f]', s)):
+        return json.dumps(s, ensure_ascii=False)
+    return s
+
+
+def toon_key(key):
+    return key if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", key) else json.dumps(key, ensure_ascii=False)
+
+
+def toon(obj, depth=0):
+    pad, lines = "  " * depth, []
+    for key, value in obj.items():
+        head = pad + toon_key(key)
+        if isinstance(value, dict):
+            lines += [head + ":"] + toon(value, depth + 1)
+        elif isinstance(value, list) and not value:
+            lines.append(head + ": []")
+        elif isinstance(value, list) and isinstance(value[0], dict):
+            names = list(value[0])
+            lines.append("%s[%d\t]{%s}:" % (head, len(value), "\t".join(map(toon_key, names))))
+            lines += [pad + "  " + "\t".join(toon_str(row[n]) for n in names) for row in value]
+        elif isinstance(value, list):
+            lines.append("%s[%d\t]: %s" % (head, len(value), "\t".join(map(toon_str, value))))
+        else:
+            lines.append("%s: %s" % (head, toon_str(value)))
+    return lines
+
+
+def emit(data):
+    as_json = Parser.as_json or not isinstance(data, dict)
+    print(json.dumps(data, ensure_ascii=False, indent=2) if as_json else "\n".join(toon(data)))
+
+
+# --- which instance, which token -----------------------------------------------------------------
+
+def load_config(start=None):
+    """The nearest .youtrack.json, checked; {} when there is none."""
+    folder = Path(start or os.getcwd()).resolve()
+    path = next((d / CONFIG for d in (folder, *folder.parents) if (d / CONFIG).is_file()), None)
+    if path is None:
+        return {}
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise bad_call("cannot read %s: %s" % (path, e), "it is a JSON object") from None
+
+    def texts(value, kind):
+        values = value.values() if kind is dict and isinstance(value, dict) else value
+        return isinstance(value, kind) and all(isinstance(v, str) for v in values)
+
+    if not isinstance(config, dict) or set(config) - CONFIG_KEYS:
+        raise bad_call("%s takes only: %s" % (path, ", ".join(sorted(CONFIG_KEYS))),
+                       "remove any other key; the token never goes there")
+    if not (texts(config.get("projects", []), list) and texts(config.get("views", {}), dict)
+            and all(isinstance(config.get(k, ""), str) for k in ("url", "discard_state"))):
+        raise bad_call("%s has a value of the wrong type" % path,
+                       "url and discard_state are strings, projects a list of keys, views {name: query}")
+    return config
+
+
+def checked_url(url):
+    parts = urllib.parse.urlsplit(url.strip())
+    local = parts.hostname in ("127.0.0.1", "localhost")
+    if not parts.hostname or parts.username or not (parts.scheme == "https" or (parts.scheme == "http" and local)):
+        raise bad_call("not a YouTrack URL: %r" % url, "give it as https://<name>.youtrack.cloud")
+    return url.strip().rstrip("/")
+
+
+def token_file(url):
+    return Path.home() / ".config/youtrack" / (urllib.parse.urlsplit(url).hostname + ".env")
+
+
+def token_in(path):
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        name, _, value = line.strip().partition("=")
+        if name.split()[-1:] == ["YOUTRACK_TOKEN"]:
+            return value.strip().strip("\"'") or None
+    return None
+
+
+# --- the REST API --------------------------------------------------------------------------------
+
+class Client:
+    """Nothing is read or sent before the first request."""
+
+    def __init__(self, config):
+        self.config = config
+        self._url = self._token = None
+
+    @property
+    def url(self):
+        if self._url is None:
+            url = os.environ.get("YOUTRACK_URL") or self.config.get("url")
+            if not url:
+                raise bad_call("no YouTrack instance: neither $YOUTRACK_URL nor `url` in a %s" % CONFIG,
+                               'create %s at the root of the repo: {"url": "https://<name>.youtrack.cloud", '
+                               '"projects": ["<KEY>"]}' % CONFIG)
+            self._url = checked_url(url)
+        return self._url
+
+    @property
+    def token(self):
+        if self._token is None:
+            path = token_file(self.url)
+            from_env = os.environ.get("YOUTRACK_TOKEN", "").strip() if os.environ.get("YOUTRACK_URL") else ""
+            self._token = from_env or token_in(path)
+            if not self._token:
+                raise Failure("no token for %s" % self.url,
+                              "the user puts the line YOUTRACK_TOKEN=<permanent token> in %s (chmod 600); "
+                              "$YOUTRACK_TOKEN counts only together with $YOUTRACK_URL" % path)
+        return self._token
+
+    def web(self, key):
+        return "%s/issue/%s" % (self.url, key)
+
+    def request(self, method, path, params=None, body=None):
+        url = "%s/api/%s" % (self.url, path.lstrip("/"))
+        if params:
+            url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
+        req = urllib.request.Request(url, method=method, data=None if body is None else json.dumps(body).encode())
+        # Unredirected: a redirect never carries the token.
+        req.add_unredirected_header("Authorization", "Bearer " + self.token)
+        req.add_header("Accept", "application/json")
+        if body is not None:
+            req.add_header("Content-Type", "application/json")
+        where = "%s %s" % (method, path.split("?")[0])
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                raw = resp.read()
+        except urllib.error.HTTPError as e:
+            raise self._http_error(e, where) from None
+        except OSError as e:
+            raise Failure("cannot reach %s: %s" % (self.url, getattr(e, "reason", e)),
+                          "check the network and run it again") from None
+        try:
+            return json.loads(raw) if raw else None
+        except ValueError:
+            raise Failure("%s answered something that is not JSON" % where, "check the instance's URL") from None
+
+    def _http_error(self, e, where):
+        try:
+            answer = json.loads(e.read())
+            detail = answer.get("error_description") or answer.get("error") or ""
+        except (ValueError, OSError, AttributeError):
+            detail = ""
+        about = where + (": " + detail if detail else "")
+        if e.code == 401:
+            return Failure("YouTrack refused the token on %s" % where,
+                           "the user replaces YOUTRACK_TOKEN ($YOUTRACK_TOKEN, or %s)" % token_file(self.url), status=401)
+        hints = {403: "the token's user lacks the permission", 404: "%s search '<words of its summary>'" % PROG,
+                 400: "fix the query or the values"}
+        return Failure("YouTrack answered %d on %s" % (e.code, about),
+                       hints.get(e.code, "run it again; if it persists, YouTrack may be down"), status=e.code)
+
+    def issue(self, key, fields=ISSUE_FIELDS):
+        try:
+            return self.request("GET", "issues/" + urllib.parse.quote(key, safe=""), {"fields": fields})
+        except Failure as e:
+            if e.status == 404:
+                raise Failure("no issue %s" % key, e.hint, status=404) from None
+            raise
+
+    def project(self, key):
+        try:
+            return self.request("GET", "admin/projects/" + urllib.parse.quote(key, safe=""), {"fields": PROJECT_FIELDS})
+        except Failure as e:
+            if e.status != 404:
+                raise
+            every = self.request("GET", "admin/projects", {"fields": "shortName", "$top": 500}) or []
+            raise bad_call("no project %s" % key,
+                           "use one of: %s" % ", ".join(sorted(p["shortName"] for p in every))) from None
+
+    def count(self, query, tries=6):
+        """How many issues match, or None: YouTrack answers -1 while it is still counting."""
+        for attempt in range(tries):
+            n = (self.request("POST", "issuesGetter/count", {"fields": "count"}, {"query": query}) or {}).get("count")
+            if isinstance(n, int) and n >= 0:
+                return n
+            if attempt + 1 < tries:
+                time.sleep(0.5)
+        return None
+
+    def assist(self, keys, query):
+        """What a command would do, without doing it. Refuses one that is wrong or deletes issues."""
+        answer = self.request("POST", "commands/assist", {"fields": "commands(description,error,delete)"},
+                              {"query": query, "issues": [{"idReadable": k} for k in keys]}) or {}
+        parsed = [(html.unescape(re.sub(r"<[^>]+>", "", c.get("description") or "?")), c)
+                  for c in answer.get("commands") or []]
+        errors = [text for text, c in parsed if c.get("error")]
+        if errors or not parsed:
+            raise Failure("YouTrack rejects the command %r: %s" % (query, "; ".join(errors) or "it does nothing"),
+                          "fix the command; %s fields <PROJECT> lists the fields and their values" % PROG)
+        if any(c.get("delete") for _, c in parsed):
+            raise bad_call("the command %r deletes issues" % query, "the user deletes them in YouTrack")
+        return [text for text, _ in parsed]
+
+    def command(self, keys, query, comment=None):
+        """Runs a command that assist accepts. YouTrack answers {} whether it applied or not, so
+        whoever calls reads the issue back."""
+        does = self.assist(keys, query)
+        body = {"query": query, "issues": [{"idReadable": k} for k in keys]}
+        if comment:
+            body["comment"] = comment
+        self.request("POST", "commands", None, body)
+        return does
+
+
+# --- shaping what YouTrack returns ---------------------------------------------------------------
+
+def value_text(value):
+    if isinstance(value, list):
+        return ", ".join(t for t in map(value_text, value) if t) or None
+    if isinstance(value, dict):
+        return next((value[a] for a in ("name", "login", "text", "presentation") if value.get(a) is not None), None)
+    return value
+
+
+def field(raw, name):
+    return next((value_text(f.get("value")) for f in raw.get("customFields") or []
+                 if f.get("name", "").lower() == name.lower()), None)
+
+
+def is_text(f):
+    value = f.get("value")
+    return isinstance(value, dict) and "text" in value and "name" not in value
+
+
+def links(raw):
+    """{label: [issue, …]}, each label a sentence about the issue. The direction alone misleads:
+    INWARD on `Depend` reads "depends on"."""
+    out = {}
+    for link in raw.get("links") or []:
+        kind = link.get("linkType") or {}
+        inward = link.get("direction") == "INWARD" and kind.get("targetToSource")
+        label = inward or kind.get("sourceToTarget") or kind.get("name") or "?"
+        if link.get("issues"):
+            out.setdefault(label, []).extend(link["issues"])
+    return out
+
+
+def when(ms):
+    return datetime.fromtimestamp(ms / 1000).astimezone().strftime("%Y-%m-%d %H:%M") if ms else None
+
+
+def cut(text, full):
+    """(the text as shown, its size, whether it was cut)."""
+    text = text or ""
+    short = not full and len(text) > CUT
+    return (text[:CUT] + "…" if short else text), len(text), short
+
+
+def pick(value, choices, what):
+    """The choice that value names, whatever its case, dashes or apostrophes."""
+    def plain(s):
+        return " ".join(re.sub(r"[-_]", " ", s).split()).lower().replace("'", "").replace("’", "")
+    found = next((c for c in choices if plain(c) == plain(value)), None)
+    if found is None:
+        raise bad_call("unknown %s %r" % (what, value), "use one of: %s" % ", ".join(choices))
+    return found
+
+
+def read_text(text, path, what):
+    if text is not None and path is not None:
+        raise bad_call("give the %s as text or as a file, not both" % what, "drop one of them")
+    if path is None:
+        return text
+    try:
+        return sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise bad_call("cannot read %s: %s" % (path, e), "give a readable text file, or - for stdin") from None
+
+
+def listing(yt, query, names, limit):
+    raws = yt.request("GET", "issues", {"query": query, "$top": limit,
+                                        "fields": "idReadable,summary,customFields(name,%s)" % VALUE}) or []
+    rows = [{"key": r.get("idReadable"), "summary": r.get("summary"), **{n: field(r, n) for n in names}} for r in raws]
+    total = len(rows) if len(rows) < limit else yt.count(query)
+    out = {"query": query, "total": total, "issues": rows}
+    if not rows:
+        out["note"] = "nothing matched"
+    elif total is None or total > len(rows):
+        out["shown"] = len(rows)
+        out["hint"] = "%s search %s --limit %d" % (PROG, shlex.quote(query), total or limit * 5)
+    return out
+
+
+# --- the commands --------------------------------------------------------------------------------
+
+def cmd_home(yt, args):
+    views = yt.config.get("views")
+    if not views:
+        projects = yt.config.get("projects")
+        views = {"open": ("project: %s " % ", ".join(projects) if projects else "for: me ") + "#Unresolved"}
+    return {name: listing(yt, query, ["State", "Priority"], HOME_LIMIT) for name, query in views.items()}
+
+
+def cmd_show(yt, args):
+    raw = yt.issue(args.key)
+    key = raw.get("idReadable") or args.key
+    custom = raw.get("customFields") or []
+    issue = {"key": key, "summary": raw.get("summary"), "url": yt.web(key),
+             "fields": {f["name"]: value_text(f.get("value")) for f in custom if not is_text(f)},
+             "tags": [t.get("name") for t in raw.get("tags") or []],
+             "created": when(raw.get("created")), "resolved": when(raw.get("resolved")),
+             "links": [{"type": label, "key": i.get("idReadable"), "resolved": bool(i.get("resolved")),
+                        "summary": i.get("summary")} for label, linked in links(raw).items() for i in linked]}
+    any_cut = False
+    for name, text in [("description", raw.get("description"))] + [(f["name"], value_text(f["value"]))
+                                                                   for f in custom if is_text(f)]:
+        issue[name], size, short = cut(text, args.full)
+        if short:
+            issue[name + " size"] = size
+            any_cut = True
+    every = [c for c in raw.get("comments") or [] if not c.get("deleted")]
+    kept = every if args.full else every[-args.comments:] if args.comments > 0 else []
+    rows = []
+    for c in kept:
+        text, size, short = cut(c.get("text"), args.full)
+        any_cut = any_cut or short
+        rows.append({"created": when(c.get("created")), "author": (c.get("author") or {}).get("login"),
+                     "size": size, "text": text})
+    out = {"issue": issue, "comments_total": len(every), "comments": rows}
+    if any_cut or len(rows) < len(every):
+        out["hint"] = "%s show %s --full" % (PROG, key)
+    return out
+
+
+def cmd_search(yt, args):
+    if args.limit < 1:
+        raise bad_call("--limit must be 1 or more", "--limit 20")
+    return listing(yt, " ".join(args.query), [f.strip() for f in args.fields.split(",") if f.strip()], args.limit)
+
+
+def project_fields(project):
+    """{lower name: (name, kind, [values] or None)}; kind is text, user or value."""
+    out = {}
+    for pcf in project.get("customFields") or []:
+        f = pcf.get("field") or {}
+        kind = (f.get("fieldType") or {}).get("valueType")
+        kind = kind if kind in ("text", "user") else "value"
+        values = [v["name"] for v in (pcf.get("bundle") or {}).get("values") or []
+                  if v.get("name") and not v.get("archived")] if kind == "value" else None
+        out[f.get("name", "").lower()] = (f.get("name"), kind, values or None)
+    return out
+
+
+def cmd_fields(yt, args):
+    return {"project": args.project,
+            "fields": [{"name": name, "takes": ", ".join(values) if values else "any " + kind}
+                       for name, kind, values in project_fields(yt.project(args.project)).values()]}
+
+
+def cmd_comment(yt, args):
+    text = read_text(args.text, args.file, "comment")
+    if not (text or "").strip():
+        raise bad_call("the comment is empty", "%s comment %s '<text>'" % (PROG, args.key))
+    yt.request("POST", "issues/%s/comments" % urllib.parse.quote(args.key, safe=""), {"fields": "id"}, {"text": text})
+    return {"key": args.key, "commented": True, "url": yt.web(args.key)}
+
+
+def state_field(yt, key):
+    """(the name of the issue's state field, its value, {state: whether it resolves the issue})."""
+    found = [f for f in yt.issue(key, STATE_FIELDS).get("customFields") or []
+             if (f.get("projectCustomField") or {}).get("$type", "").startswith("State")]
+    if not found:
+        raise Failure("%s has no state field" % key, "%s show %s" % (PROG, key))
+    f = next((f for f in found if f["name"] == "State"), found[0])
+    values = (f["projectCustomField"].get("bundle") or {}).get("values") or []
+    return f["name"], value_text(f.get("value")), {v["name"]: bool(v.get("isResolved")) for v in values
+                                                   if not v.get("archived")}
+
+
+def discard_state(config, states):
+    """The state for what is closed without doing it, or None when the project has none we know."""
+    if config.get("discard_state"):
+        return config["discard_state"] if config["discard_state"] in states else None
+    return next((s for known in DISCARD_STATES for s, resolves in states.items()
+                 if resolves and s.lower().replace("’", "'") == known), None)
+
+
+def move(yt, key, field_name, target, extra="", comment=None):
+    yt.command([key], "%s %s%s" % (field_name, target, extra), comment)
+    now = state_field(yt, key)[1]
+    if now != target:
+        raise Failure("%s is %s: YouTrack did not move it to %s (a workflow may refuse it)" % (key, now, target),
+                      "%s show %s" % (PROG, key))
+
+
+def cmd_state(yt, args):
+    name, current, states = state_field(yt, args.key)
+    target = pick(args.state, list(states), "state")
+    if target == discard_state(yt.config, states):
+        raise bad_call("%s needs its reason" % target, "%s close %s --reason '<%s>' --why '<why>'"
+                       % (PROG, args.key, "|".join(REASONS)))
+    if current == target:
+        out = {"key": args.key, "state": target, "changed": False}
+        if args.comment:
+            out["note"] = "the comment was not posted; %s comment %s posts it alone" % (PROG, args.key)
+        return out
+    move(yt, args.key, name, target, comment=args.comment)
+    return {"key": args.key, "state": target, "was": current, "changed": True}
+
+
+def cmd_close(yt, args):
+    reason = pick(args.reason, REASONS, "reason")
+    if not args.why.strip():
+        raise bad_call("--why is empty", "say in a sentence why, with the link that backs it")
+    if reason == "not worth it" and not (args.reopen_when or "").strip():
+        raise bad_call("closing as not worth it needs the signal that would reopen it", "add --reopen-when '<signal>'")
+    if (reason == "duplicate") != bool(args.duplicate_of):
+        raise bad_call("--reason duplicate and --duplicate-of go together", "--reason duplicate --duplicate-of <KEY>")
+    if args.duplicate_of == args.key:
+        raise bad_call("an issue cannot duplicate itself", "name the other issue in --duplicate-of")
+    name, current, states = state_field(yt, args.key)
+    closing = [s for s, resolves in states.items() if resolves]
+    target = pick(args.state, closing, "closing state") if args.state else discard_state(yt.config, states)
+    if not target:
+        raise bad_call("cannot tell which state means closed without doing it",
+                       "add --state, or `discard_state` to %s; one of: %s" % (CONFIG, ", ".join(closing)))
+    if current == target:
+        return {"key": args.key, "state": target, "changed": False, "note": "no comment posted"}
+    comment = "%s: %s\n\n%s" % (target, reason, args.why.strip())
+    if args.reopen_when:
+        comment += "\n\nReopen when: " + args.reopen_when.strip()
+    extra = ""
+    if args.duplicate_of:
+        extra = " %s %s" % (pick("duplicates", link_labels(yt), "link type"), args.duplicate_of)
+    move(yt, args.key, name, target, extra, comment)
+    return {"key": args.key, "state": target, "was": current, "changed": True, "reason": reason}
+
+
+def pairs(values, flag):
+    for pair in values or []:
+        name, _, value = pair.partition("=")
+        if not name.strip() or not value.strip():
+            raise bad_call("%s takes Name=Value, not %r" % (flag, pair), "%s 'Type=Bug'" % flag)
+        yield name.strip(), value.strip()
+
+
+def existing_tags(yt, tags):
+    """The tags by their existing names: a command would silently create a misspelt one."""
+    known = {t["name"].lower(): t["name"] for t in
+             (yt.request("GET", "tags", {"fields": "name", "$top": 1000}) if tags else None) or []}
+    for tag in tags or []:
+        if tag.lower() not in known:
+            raise bad_call("there is no tag %r" % tag, "use one of: %s" % ", ".join(sorted(known.values())))
+    return [known[t.lower()] for t in tags or []]
+
+
+def cmd_create(yt, args):
+    """Everything is checked before the issue exists, so a wrong call leaves nothing half made."""
+    if not args.summary.strip():
+        raise bad_call("the summary is empty", "%s create %s '<what changes for whom>'" % (PROG, args.project))
+    given = list(pairs(args.field, "--field"))
+    given += [(n, read_text(None, f, n)) for n, f in pairs(args.field_file, "--field-file")]
+    description = read_text(args.description, args.description_file, "description")
+    project = yt.project(args.project)
+    known = project_fields(project)
+    commands, texts = [], []
+    for name, value in given:
+        if name.lower() not in known:
+            raise bad_call("%s has no field %r" % (args.project, name),
+                           "use one of: %s" % ", ".join(n for n, _, _ in known.values()))
+        name, kind, values = known[name.lower()]
+        if kind == "text":
+            texts.append({"name": name, "$type": "TextIssueCustomField", "value": {"text": value}})
+        else:
+            commands.append("%s %s" % (name, pick(value, values, "value of " + name) if values else value))
+    if args.parent:
+        parent = yt.issue(args.parent, "idReadable")["idReadable"]
+        commands.append("%s %s" % (pick("subtask of", link_labels(yt), "link type"), parent))
+    commands += ["tag " + t for t in existing_tags(yt, args.tag)]
+    body = {"project": {"id": project["id"]}, "summary": args.summary}
+    if description:
+        body["description"] = description
+    if texts:
+        body["customFields"] = texts
+    key = (yt.request("POST", "issues", {"fields": "idReadable"}, body) or {}).get("idReadable")
+    if not key:
+        raise Failure("YouTrack did not name the issue it created",
+                      "look for it before creating it again: %s search 'project: %s created: Today'" % (PROG, args.project))
+    if commands:
+        try:
+            yt.command([key], " ".join(commands))
+        except Failure as e:
+            raise Failure("%s was created, but not its fields, parent and tags: %s" % (key, e.message),
+                          "do not create it again: set what is missing with %s command '<command>' %s" % (PROG, key),
+                          key=key) from None
+    raw = yt.issue(key, "idReadable,summary,tags(name),customFields(name,%s),%s" % (VALUE, LINK_FIELDS))
+    return {"created": key, "url": yt.web(key), "summary": raw.get("summary"),
+            "fields": {f["name"]: value_text(f.get("value")) for f in raw.get("customFields") or [] if not is_text(f)},
+            "tags": [t.get("name") for t in raw.get("tags") or []],
+            "links": [{"type": label, "key": i.get("idReadable")} for label, linked in links(raw).items() for i in linked]}
+
+
+def link_labels(yt):
+    kinds = yt.request("GET", "issueLinkTypes", {"fields": "sourceToTarget,targetToSource", "$top": 200}) or []
+    return [label for k in kinds for label in (k.get("sourceToTarget"), k.get("targetToSource")) if label]
+
+
+def cmd_link(yt, args):
+    if args.key == args.other:
+        raise bad_call("an issue cannot link to itself", "name two different issues")
+    label = pick(args.type, link_labels(yt), "link type")
+
+    def linked():
+        return args.other in {i.get("idReadable")
+                              for i in links(yt.issue(args.key, "idReadable," + LINK_FIELDS)).get(label, [])}
+
+    out = {"key": args.key, "link": label, "other": args.other}
+    if linked():
+        return {**out, "changed": False}
+    yt.command([args.key], "%s %s" % (label, args.other))
+    if not linked():
+        raise Failure("YouTrack did not link %s %s %s" % (args.key, label, args.other), "%s show %s" % (PROG, args.key))
+    return {**out, "changed": True}
+
+
+def cmd_command(yt, args):
+    if args.dry_run:
+        return {"command": args.command_text, "issues": args.keys, "ran": False, "would": yt.assist(args.keys, args.command_text)}
+    does = yt.command(args.keys, args.command_text, args.comment)
+    return {"command": args.command_text, "issues": args.keys, "ran": True, "does": does,
+            "hint": "YouTrack does not confirm a command: read an issue back with %s show %s" % (PROG, args.keys[0])}
+
+
+def cmd_get(yt, args):
+    return yt.request("GET", re.sub(r"^/?(api/)?", "", args.path))
+
+
+# --- the command line ----------------------------------------------------------------------------
+
+class Parser(argparse.ArgumentParser):
+    """argparse whose usage errors go to stdout like any other failure, exit 2."""
+
+    as_json = False
+
+    def error(self, message):
+        raise bad_call(message, "%s --help" % self.prog)
+
+
+def build_parser():
+    p = Parser(prog=PROG, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.set_defaults(run=cmd_home)
+    sub = p.add_subparsers(metavar="command")
+
+    def add(name, run, summary):
+        c = sub.add_parser(name, help=summary, description=summary)
+        c.set_defaults(run=run)
+        return c
+
+    c = add("show", cmd_show, "an issue: fields, tags, links, texts and last comments, cut at %d characters" % CUT)
+    c.add_argument("key", metavar="KEY")
+    c.add_argument("--full", action="store_true", help="every comment, and every text whole")
+    c.add_argument("--comments", type=int, default=5, metavar="N", help="how many of the last comments (5)")
+
+    c = add("search", cmd_search, "the issues that match a query in YouTrack's search syntax, with their total")
+    c.add_argument("query", nargs="+")
+    c.add_argument("--fields", default="State,Priority", metavar="F,G", help="the fields shown (State,Priority)")
+    c.add_argument("--limit", type=int, default=20, metavar="N", help="how many issues to show (20)")
+
+    c = add("fields", cmd_fields, "a project's fields and the values each one takes")
+    c.add_argument("project", metavar="PROJECT")
+
+    c = add("comment", cmd_comment, "adds a Markdown comment")
+    c.add_argument("key", metavar="KEY")
+    c.add_argument("text", nargs="?")
+    c.add_argument("--file", metavar="F", help="the comment from F, - for stdin")
+
+    c = add("state", cmd_state, "moves an issue to a state of its project")
+    c.add_argument("key", metavar="KEY")
+    c.add_argument("state", metavar="STATE")
+    c.add_argument("--comment", metavar="TEXT", help="posted with the change")
+
+    c = add("close", cmd_close, "closes an issue without doing it, with its reason in a comment")
+    c.add_argument("key", metavar="KEY")
+    c.add_argument("--reason", required=True, metavar="R", help="one of: " + ", ".join(REASONS))
+    c.add_argument("--why", required=True, metavar="TEXT", help="a sentence, with the link that backs it")
+    c.add_argument("--reopen-when", metavar="SIGNAL", help="what would reopen it; required for not worth it")
+    c.add_argument("--duplicate-of", metavar="KEY", help="the issue that carries it; required for duplicate")
+    c.add_argument("--state", metavar="S", help="the closing state, when the project's is not a usual one")
+
+    c = add("create", cmd_create, "creates an issue with its fields, parent and tags, all checked first")
+    c.add_argument("project", metavar="PROJECT")
+    c.add_argument("summary", help="the title: what changes for whom")
+    c.add_argument("--description", metavar="TEXT", help="Markdown")
+    c.add_argument("--description-file", metavar="F", help="the description from F, - for stdin")
+    c.add_argument("--field", action="append", metavar="NAME=VALUE", help="repeat it")
+    c.add_argument("--field-file", action="append", metavar="NAME=F", help="a field's text from F; repeat it")
+    c.add_argument("--parent", metavar="KEY", help="the issue it is a subtask of")
+    c.add_argument("--tag", action="append", metavar="T", help="an existing tag; repeat it")
+
+    c = add("link", cmd_link, "links two issues: KEY <type> KEY2 reads as a sentence")
+    c.add_argument("key", metavar="KEY")
+    c.add_argument("type", metavar="TYPE", help="depends on, relates to… as the instance names them")
+    c.add_argument("other", metavar="KEY2")
+
+    c = add("command", cmd_command, "runs what YouTrack's command box takes, on one or many issues")
+    c.add_argument("command_text", metavar="COMMAND", help="'remove subtask of SHOP-4', 'Priority Major tag later'")
+    c.add_argument("keys", nargs="+", metavar="KEY")
+    c.add_argument("--comment", metavar="TEXT", help="posted on each issue with the change")
+    c.add_argument("--dry-run", action="store_true", help="say what it would do, and do nothing")
+
+    c = add("get", cmd_get, "a raw read of the REST API, as JSON")
+    c.add_argument("path", metavar="PATH", help="'issues/SHOP-1/activities?categories=CustomFieldCategory&fields=…'")
+    return p
+
+
+def main(argv):
+    Parser.as_json = "--json" in argv
+    try:
+        args = build_parser().parse_args([a for a in argv if a != "--json"])
+        emit(args.run(Client(load_config()), args))
+    except Failure as e:
+        emit({"error": e.message, **e.extra, "hint": e.hint})
+        return e.code
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
