@@ -16,6 +16,9 @@ Merging to `main` deploys by itself in about three minutes.
 ## Check after publishing
 The home page loads and a test order goes through: `scripts/smoke`.
 
+## Try a change
+Sign in as the test buyer (`docs/test-account.md`); test orders use the card 4242 and send no mail.
+
 ## Go back
 Revert the PR; the deploy does the rest. Migrations are not undone.
 
@@ -51,6 +54,8 @@ how the user likes to be told things (their own `CLAUDE.md`).
 1. **Look before asking**: the workflows and deploy configuration say which branch deploys where; the
    docs, how it is checked and undone; the code, what is delicate (payments, sign-in, personal data,
    infrastructure).
+   Try a change means: how an agent uses the running product as a person would, without touching anybody.
+   Where there is no way, say it to the user: tickets would close on their tests alone, with nobody having seen them work.
 2. **Ask only what the repo cannot tell**: whether anybody uses production today and, for `no-users`,
    until when that will surely hold. In doubt, the stricter stage.
 3. **Show the user the file** and what it will let you do alone. On their yes, open a PR with it into the
