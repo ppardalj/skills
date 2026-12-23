@@ -1,17 +1,24 @@
 """The firstmate's script against a local git remote and a fake `gh`, without GitHub."""
 
+import importlib.machinery
+import importlib.util
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "skills/firstmate/scripts/firstmate"
+loader = importlib.machinery.SourceFileLoader("fm", str(SCRIPT))
+sys.dont_write_bytecode = True
+fm = importlib.util.module_from_spec(importlib.util.spec_from_loader("fm", loader))
+loader.exec_module(fm)
 HEAD = "a1b2c3d4e5f60718293a4b5c6d7e8f9001122334"
 FAKE_GH = """#!/usr/bin/env python3
-import json, os, sys
+import json, os, subprocess, sys
 home, a = os.environ["GH_HOME"], " ".join(sys.argv[1:])
 open(home + "/calls", "a").write(a + "\\n")
 gh = json.load(open(home + "/gh.json"))
@@ -22,12 +29,12 @@ elif a.startswith("pr view") and a.endswith(".state"):
 elif a.startswith("pr view"):
     print(json.dumps(gh["pr"]))
 elif "/files" in a:
-    print("\\n".join(gh["files"]))
+    assert "--paginate" in sys.argv
+    files = [{"filename": f} if isinstance(f, str) else {"filename": f[1], "previous_filename": f[0]} for f in gh["files"]]
+    print(subprocess.run(["jq", "-r", sys.argv[-1]], input=json.dumps(files), capture_output=True, text=True, check=True).stdout, end="")
 elif a.startswith("repo view"):
     print("SQUASH")
-elif a.startswith("pr list"):
-    print("\\n".join(gh["based"]))
-elif "-X DELETE" not in a:
+else:
     sys.exit("unexpected: " + a)
 """
 
@@ -37,6 +44,8 @@ def day(n):
 
 
 class Case(unittest.TestCase):
+    unseen = 0  # files of the PR that GitHub does not list
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -52,10 +61,10 @@ class Case(unittest.TestCase):
         self.git("clone", "-q", str(self.tmp / "acme/shop.git"), str(self.repo), cwd=self.tmp)
         self.git("commit", "-q", "--allow-empty", "-m", "start")
         self.git("push", "-q", "origin", "HEAD:main")
-        self.gh = {"files": ["src/cart.py"], "based": [], "queued": False, "pr": {
+        self.gh = {"files": ["src/cart.py"], "queued": False, "pr": {
             "number": 7, "url": "https://github.com/acme/shop/pull/7", "title": "x", "state": "OPEN", "isDraft": False,
-            "baseRefName": "main", "headRefName": "feat/x", "headRefOid": HEAD, "mergeable": "MERGEABLE",
-            "isCrossRepository": False, "statusCheckRollup": [{"name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}
+            "baseRefName": "main", "headRefOid": HEAD, "mergeable": "MERGEABLE",
+            "isCrossRepository": False, "changedFiles": 1, "statusCheckRollup": [{"name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}
 
     def git(self, *args, cwd=None):
         subprocess.run(["git", *args], cwd=cwd or self.repo, env=self.env, check=True, capture_output=True)
@@ -64,10 +73,11 @@ class Case(unittest.TestCase):
         (self.repo / ".firstmate.md").write_text(f"---\n{front}\n---\n{prose}\n")
         if push:
             self.git("add", "-A")
-            self.git("commit", "-qm", "rules")
+            self.git("commit", "--allow-empty", "-qm", "rules")
             self.git("push", "-q", "origin", "HEAD:main")
 
     def fm(self, *args, code=0, stdin=None):
+        self.gh["pr"]["changedFiles"] = len(self.gh["files"]) + self.unseen
         (self.tmp / "gh.json").write_text(json.dumps(self.gh))
         r = subprocess.run([str(SCRIPT), *args], cwd=self.repo, env=self.env, input=stdin, capture_output=True, text=True)
         self.assertEqual(code, r.returncode, r.stdout + r.stderr)
@@ -109,10 +119,24 @@ class ProjectTest(Case):
         self.git("commit", "-qam", "not pushed")
         self.assertEqual("live", self.allowed()[0])
 
+    def test_a_tag_with_the_branch_name_changes_nothing(self):
+        self.write("stage: live")
+        self.write(f"stage: no-users\nuntil: {day(9)}", push=False)
+        self.git("commit", "-qam", "loose")
+        self.git("tag", "main")
+        self.git("push", "-q", "origin", "refs/tags/main")
+        self.assertEqual("live", self.allowed()[0])
+
+    def test_a_path_that_protects_nothing_is_said(self):
+        self.write("stage: live\nwaits: .firstmate.md, src/pya/")
+        self.assertIn("matches no file today with src/pya/:", self.fm("project"))
+
     def test_a_wrong_file_allows_nothing(self):
         for front in ("stage: party", "stage: no-users", "stage: no-users\nuntil: soon", "stage: staging",
                       "stage: live\nuntil: 2030-01-01", "stage: live\nfoo: 1", "stage: live\nstage: no-users",
-                      "stage: live\nagents: 0", "stage: live\nmerge: yolo", "until: 2030-01-01"):
+                      "stage: live\nagents: 0", "stage: live\nmerge: yolo", "until: 2030-01-01",
+                      "stage: live\nchecks: some", 'stage: live\nwaits: "src/pay/"', "stage: live\nwaits: [a/, b/]",
+                      "stage: live\nwaits: /src/pay/", "stage: live\nwaits: ./src/pay/", "stage: live\nwaits: a/, , b/"):
             with self.subTest(front):
                 self.write(front)
                 self.assertIn("error: .firstmate.md", self.fm("project", code=2))
@@ -122,7 +146,8 @@ class ProjectTest(Case):
     def test_it_prints_the_rest_of_the_file(self):
         self.write("stage: live  # since May\nwaits: src/pay/, infra/*.tf\nagents: 2", "Never two in the cart.")
         out = self.fm("project")
-        self.assertIn("always waits: .firstmate.md, src/pay/, infra/*.tf\nagents at once: 2\n\nNever two in the cart.", out)
+        self.assertIn("always waits: .firstmate.md, src/pay/, infra/*.tf\nagents at once: 2\n", out)
+        self.assertTrue(out.endswith("\n\nNever two in the cart.\n"))
 
 
 class MergeTest(Case):
@@ -137,7 +162,7 @@ class MergeTest(Case):
     def test_it_merges_the_reviewed_commit_and_logs_it(self):
         out = self.fm("merge", "7", "--reviewed", HEAD[:10])
         self.assertEqual([f"pr merge 7 --squash --match-head-commit {HEAD}"], self.calls("pr merge"))
-        self.assertEqual(1, len(self.calls("api -X DELETE")))
+        self.assertEqual([], [c for c in self.calls("") if "DELETE" in c or "--delete-branch" in c])
         self.assertIn("alone, stage no-users", out)
         self.assertIn("merged https://github.com/acme/shop/pull/7", next(self.state.glob("*/sessions/*.md")).read_text())
 
@@ -146,7 +171,9 @@ class MergeTest(Case):
                                   ("isDraft", True, "a draft"), ("baseRefName", "feat/other", "it goes into feat/other"),
                                   ("mergeable", "CONFLICTING", "conflicts"), ("mergeable", "UNKNOWN", "not said yet"),
                                   ("statusCheckRollup", [{"name": "ci", "status": "IN_PROGRESS", "conclusion": ""}], "ci: in_progress"),
-                                  ("statusCheckRollup", [{"context": "lint", "state": "FAILURE"}], "lint: failure")):
+                                  ("statusCheckRollup", [{"context": "lint", "state": "FAILURE"}], "lint: failure"),
+                                  ("statusCheckRollup", [], "no check has passed"), ("statusCheckRollup", None, "no check has passed"),
+                                  ("statusCheckRollup", [{"name": "ci", "conclusion": "SKIPPED"}], "no check has passed")):
             with self.subTest(why):
                 before, self.gh["pr"][field] = self.gh["pr"][field], value
                 self.refused(why)
@@ -159,11 +186,32 @@ class MergeTest(Case):
             with self.subTest(files):
                 self.gh["files"] = files
                 self.refused("always waits for the user: " + files[-1])
+        self.gh["files"] = [["src/pay/card.py", "src/card.py"]]
+        self.refused("always waits for the user: src/pay/card.py")
+        self.gh["files"], self.unseen = ["a.py"], 1
+        self.refused("GitHub lists 1 of its 2 files")
+        self.unseen = 0
         self.gh["pr"]["isCrossRepository"] = True
         self.refused("from a fork")
         self.fm("merge", "7", "--reviewed", HEAD, "--approved", " ", code=2)
         self.assertIn("approved by the user: 'sí, adelante'", self.fm("merge", "7", "--reviewed", HEAD, "--approved", "sí, adelante"))
-        self.assertEqual([], self.calls("api -X DELETE"), "a fork's branch is not ours")
+
+    def test_every_usual_way_to_write_a_path_protects_it(self):
+        for waits, path in (("**/*.tf", "main.tf"), ("**/*.tf", "a/b/main.tf"), ("**/pay/**", "pay/a.py"), ("src/**/pay.py", "src/pay.py"),
+                            ("src/**/pay.py", "src/a/b/pay.py"), ("packages/*/billing/", "packages/a/billing/x.py"),
+                            ("packages/*/billing", "packages/a/billing/x.py"), ("pay.py", "src/pay.py"), ("src/pay", "src/pay/a.py")):
+            with self.subTest((waits, path)):
+                self.assertTrue(fm.touches(path, [waits]))
+        for path in ("src/payroll/a.py", "src/repay.py", "a/src/pay/b.txt"):
+            with self.subTest(path):
+                self.assertFalse(fm.touches(path, ["src/pay/", "pay.py", "infra/*.tf"]))
+
+    def test_a_project_without_ci_says_so(self):
+        self.write(f"stage: no-users\nuntil: {day(9)}\nchecks: none")
+        self.gh["pr"]["statusCheckRollup"] = [{"name": "ci", "conclusion": "FAILURE"}]
+        self.refused("ci: failure")
+        self.gh["pr"]["statusCheckRollup"] = []
+        self.fm("merge", "7", "--reviewed", HEAD)
 
     def test_the_stage_decides_who_merges(self):
         self.write("stage: live")
@@ -172,14 +220,10 @@ class MergeTest(Case):
         self.refused("no-users ended")
         self.write("stage: staging\nbranch: dev\nmerge: rebase")
         self.refused("it goes into main, not dev")
+        self.assertIn("into main", self.fm("merge", "7", "--reviewed", HEAD, "--approved", "sí", "--dry-run"))
         self.gh["pr"]["baseRefName"] = "dev"
         self.fm("merge", "7", "--reviewed", HEAD)
         self.assertIn("--rebase", self.calls("pr merge")[0])
-
-    def test_a_branch_another_pr_is_based_on_is_kept(self):
-        self.gh["based"] = ["8"]
-        self.assertIn("feat/x kept, #8 is based on it", self.fm("merge", "7", "--reviewed", HEAD))
-        self.assertEqual([], self.calls("api -X DELETE"))
 
     def test_a_dry_run_merges_nothing_and_a_queued_merge_is_not_a_merge(self):
         self.assertIn("can be merged", self.fm("merge", "7", "--reviewed", HEAD, "--dry-run"))

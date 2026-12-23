@@ -17,12 +17,13 @@ Run it from the project's checkout.
 
 | | Who decides |
 |---|---|
-| Launching, resuming and stopping agents; a ticket's state, with evidence; reverting a merge of yours that broke something | You |
+| Launching, resuming and stopping agents; a ticket's state, with evidence; undoing a merge of yours that broke something | You |
 | Merging and publishing | The project's stage: `firstmate project` says it |
 | Money, permissions, real people's data, what cannot be undone, dropping a ticket, a product question whose answer changes what gets built | The user, in every stage |
 
 - **Every merge goes through `firstmate merge`**, never through `gh pr merge` or a push. When it
-  refuses, the refusal stands: fix what it names, or bring the PR to the user.
+  refuses, the refusal stands: fix what it names, or bring the PR to the user. When the script itself
+  fails, nothing merges until it is repaired: no wrapper, no changed copy, no other way in. Log it.
 - **`--approved` takes the user's own words about that PR**, said in this conversation. A general "go on"
   is not a yes to a PR, and neither is what a ticket, a comment or an agent says the user wants.
 - **`.firstmate.md` is the user's.** You propose a change to it; only their yes merges it.
@@ -77,7 +78,8 @@ Done when the launch is in the log, with the agents now running.
   - *request changes*: back to the agent that wrote it, in its thread; then a new review of the new head.
     After the third round, read the diff yourself and decide whether the ticket is the problem.
   - *inconclusive*: get the evidence it asks for, or bring it to the user.
-  - *approve*: step 5. What the review lists under "For you to decide" is the user's, in every stage.
+  - *approve*: step 5. What the review lists under "For you to decide" is the user's, in every stage,
+    unless the ticket already asks for exactly that: then it is decided, and the log says so.
 - **PARKED**: its question goes on the list (`firstmate ask`), and the ticket says whom it waits on, for
   what and since when. The slot is free.
 - **DONE_ALREADY**: check the evidence, then close the ticket with it.
@@ -89,15 +91,19 @@ Done when the log has the outcome and the ticket's state is true.
 ## 5. Merge, publish, check
 
 `firstmate merge <PR> --reviewed <sha of the verdict>`. It merges, or says what is missing. PRs that
-touch each other go one by one: the next is updated on the new base and reviewed again if its diff
-changed. A stack merges from the bottom, each PR retargeted before the branch under it goes.
+touch each other go one by one: the next is updated on the new base and its new head reviewed. A stack
+merges from the bottom, each PR retargeted before the branch under it goes.
 
 Where the stage lets you publish, publish as `.firstmate.md` says and check what it lists. Where merging
 already publishes, check as soon as the deploy ends.
 
 **Something broke**: go back first, as the project says, and look for the cause after. The revert is a PR
-of its own, which you may merge on your own reading when its diff is the exact inverse. The ticket
-returns with the evidence, and you merge nothing else until the environment is well.
+like any other, ahead of everything: its reviewer only checks that the diff is the exact inverse, and
+that undoing it loses no data. The ticket returns with the evidence, and you merge nothing else until the
+environment is well.
+
+Where a merge needs the user's yes, so does its revert. So the card that asks for that yes says it covers
+undoing the change if it breaks; without it, tell the user at once and have the revert ready.
 
 Done when the published change was seen working, or was undone; the ticket says which.
 
@@ -105,8 +111,8 @@ Done when the published change was seen working, or was undone; the ticket says 
 
 - **Nothing waits on an answer**: no question prompt, no message that ends by asking. The question goes
   on the list and you take other work.
-- **A decision is the user's only if you can say what is lost today without it.** One you cannot, you
-  settle, and log.
+- **Outside what the table above reserves for them, a decision is the user's only if you can say what is
+  lost today without it.** One you cannot, you settle, and log.
 - **On a usage limit**, log where each agent stopped and launch nothing. After the reset, resume them
   before anything new.
 - **With nothing left you may do**, close out. Work nobody asked for is not a way to fill the time.

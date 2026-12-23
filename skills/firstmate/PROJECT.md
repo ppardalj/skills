@@ -31,9 +31,10 @@ Never two agents in the cart.
 | `stage` | Below. Without the file, `live` |
 | `until` | Only with `no-users`, and required: the last day it holds. After it, the project counts as `live` until the user renews it |
 | `branch` | The branch PRs go into. Default: the repo's default branch. Required with `staging` |
-| `waits` | Paths or patterns, separated by commas. A PR that touches one waits for the user in every stage |
+| `waits` | Paths from the root, separated by commas, without quotes: `src/pay/`, `*.tf`, `packages/*/billing/`. A PR that touches one waits for the user in every stage. A name without a folder counts at any depth, a folder covers all it holds, and `firstmate project` warns of one that matches nothing |
 | `agents` | How many work at once, reviewers counted. Default: 3 |
 | `merge` | `merge`, `squash` or `rebase`. Default: the repo's |
+| `checks` | `none`, only for a project without CI. Without it, a PR on which no check has passed does not merge |
 
 | `stage` | When | Merges | Publishes |
 |---|---|---|---|
@@ -52,8 +53,12 @@ how the user likes to be told things (their own `CLAUDE.md`).
    infrastructure).
 2. **Ask only what the repo cannot tell**: whether anybody uses production today and, for `no-users`,
    until when that will surely hold. In doubt, the stricter stage.
-3. **Show the user the file** and what it will let you do alone. On their yes, open a PR with it and merge
-   it with `firstmate merge <PR> --reviewed <head> --approved "<their words>"`.
+3. **Show the user the file** and what it will let you do alone. On their yes, open a PR with it into the
+   default branch, which is where the rules are read from. Here the user is the reviewer: check that the
+   PR holds exactly what they saw, and `firstmate merge <PR> --reviewed <head> --approved "<their words>"`.
+
+The firstmate deletes no branch. To have GitHub do it after each merge, turn on "Automatically delete head
+branches" in the repo; long-lived ones need protection first.
 
 Done when `firstmate project` prints what the user approved.
 

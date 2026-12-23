@@ -14,13 +14,16 @@ project reads .firstmate.md from the remote's default branch, never from the wor
 was merged counts (its format: PROJECT.md of the firstmate skill). No file means the stage `live`.
 
 merge merges one PR, or says why not and changes nothing. Always: open, not a draft, its head is the
-reviewed commit, into the project's branch, no conflict, no check red or running. And, unless the user
-approved this PR (--approved): the stage lets the firstmate merge, it comes from no fork, and it touches
-neither .firstmate.md nor a path in `waits`. It keeps the branch when another PR is based on it.
+reviewed commit, no conflict, no check red or running, and one that passed (unless the project says
+`checks: none`). And, unless the user approved this PR (--approved): the stage lets the firstmate merge,
+it goes into the project's branch, it comes from no fork, and it touches neither .firstmate.md nor a path
+in `waits`. With --approved it may also go into the default branch. It deletes no branch: that is the
+repo's own setting.
 
 log appends a line with the clock's time to the open session's log, and starts one when none is open;
---close ends the session. ask adds a decision: {question, lost_today, recommended, source, figures?,
-options?, key?, urgent?}. list prints the open ones, the next first.
+--close ends the session. ask adds a decision: {question, lost_today, recommended, source}, all text, and
+optionally key (text), urgent (true), options ([text]) and figures ([{value, label, counts, excludes}],
+only measured ones). list prints the open ones, the next first.
 
 State lives in ~/.local/state/firstmate/<project>/ ($FIRSTMATE_DIR moves the folder), outside any repo.
 Exit 0 done, 1 not allowed or not possible, 2 the call, the file or the entry is wrong. Needs git and
@@ -29,7 +32,6 @@ gh. Python 3.9 or later, standard library only.
 
 import argparse
 import contextlib
-import fnmatch
 import json
 import os
 import re
@@ -40,7 +42,7 @@ from pathlib import Path
 
 FILE = ".firstmate.md"
 STAGES = {"no-users": (True, True), "staging": (True, False), "live": (False, False)}  # (merges, publishes)
-KEYS = ("stage", "until", "branch", "waits", "agents", "merge")
+KEYS = ("stage", "until", "branch", "waits", "agents", "merge", "checks")
 METHODS = ("merge", "squash", "rebase")
 AGENTS = 3
 SKELETON = """# Firstmate session {day}
@@ -109,24 +111,35 @@ def parse(text):
         raise Stop(f"{FILE}: agents must be a number from 1 to 99")
     if conf.get("merge", "merge") not in METHODS:
         raise Stop(f"{FILE}: merge must be one of {', '.join(METHODS)}")
+    if conf.get("checks", "none") != "none":
+        raise Stop(f"{FILE}: checks takes only `none`, for a project without CI")
+    conf["waits"] = [w.strip() for w in conf["waits"].split(",")] if "waits" in conf else []
+    for w in conf["waits"]:
+        if not re.fullmatch(r"[^\"'\[\]{}!\\]+", w) or w.startswith(("/", "./")) or ".." in w.split("/"):
+            raise Stop(f"{FILE}: `waits` does not understand {w!r}", "paths from the root, like src/pay/ or *.tf, "
+                       "separated by commas, without quotes or brackets")
     return conf, found[2].strip()
 
 
 def project(today):
     """What the remote's default branch says this project allows today."""
-    head = re.search(r"^ref: refs/heads/(\S+)\s+HEAD$", run("git", "ls-remote", "--symref", "origin", "HEAD"), re.M)
+    head = re.search(r"^ref: refs/heads/(\S+)\s+HEAD\n([0-9a-f]{40,})\s+HEAD$",
+                     run("git", "ls-remote", "--symref", "origin", "HEAD"), re.M)
     if not head:
         raise Stop("cannot tell the remote's default branch", "git ls-remote --symref origin HEAD", 1)
-    default = head[1]
-    run("git", "fetch", "-q", "origin", default)
-    at = run("git", "rev-parse", "FETCH_HEAD")
-    out = {"stage": "live", "why": "", "branch": default, "waits": [], "agents": AGENTS, "merge": None, "notes": ""}
+    # By its full name, since a tag may share it, and by its commit, since FETCH_HEAD is anybody's.
+    default, at = head[1], head[2]
+    run("git", "fetch", "-q", "origin", f"refs/heads/{default}")
+    out = {"stage": "live", "why": "", "branch": default, "default": default, "waits": [], "idle": [],
+           "agents": AGENTS, "merge": None, "checks": None, "notes": ""}
     if not run("git", "ls-tree", "--name-only", "--full-tree", at, FILE):
         out["why"] = f"{default} has no {FILE}, so everything waits for the user; PROJECT.md says how to write it"
     else:
         conf, out["notes"] = parse(run("git", "show", f"{at}:{FILE}"))
         out.update(stage=conf["stage"], branch=conf.get("branch", default), agents=int(conf.get("agents", AGENTS)),
-                   merge=conf.get("merge"), waits=[w.strip() for w in conf.get("waits", "").split(",") if w.strip()])
+                   merge=conf.get("merge"), checks=conf.get("checks"), waits=conf["waits"])
+        tracked = run("git", "ls-tree", "-r", "-z", "--name-only", "--full-tree", at).split("\0")
+        out["idle"] = [w for w in out["waits"] if not any(touches(f, [w]) for f in tracked)]
         if conf["stage"] == "no-users":
             left = (conf["until"] - today).days
             if left < 0:
@@ -147,6 +160,8 @@ def cmd_project(args):
     print(f"merges alone: {'yes, into ' + p['branch'] if p['may_merge'] else 'no, the user approves each PR'}")
     print(f"publishes alone: {'yes' if p['may_publish'] else 'no, the user publishes'}")
     print(f"always waits: {', '.join([FILE, *p['waits']])}\nagents at once: {p['agents']}")
+    if p["idle"]:
+        print(f"warning: `waits` matches no file today with {', '.join(p['idle'])}: is it well written?")
     if p["notes"]:
         print("\n" + p["notes"])
 
@@ -154,17 +169,27 @@ def cmd_project(args):
 # --- the merge -----------------------------------------------------------------------------------
 
 def touches(path, patterns):
-    return any(path == p or path.startswith(p.rstrip("/") + "/") or fnmatch.fnmatchcase(path, p) for p in patterns)
+    """Whether a pattern covers the path. In doubt it does: `*` crosses folders, a name without a folder
+    counts at any depth, and a pattern that names a folder covers all it holds."""
+    for p in patterns:
+        p = p.rstrip("/")
+        parts = re.split(r"(\*\*/|\*+|\?)", p if "/" in p else "**/" + p)
+        regex = "".join({"**/": "(?:.*/)?", "?": "."}.get(x) or (".*" if x.startswith("*") else re.escape(x)) for x in parts)
+        if re.fullmatch(regex + "(?:/.*)?", path, re.S):
+            return True
+    return False
 
 
-def unfinished(checks):
-    """The checks that are not green, as `name: state`."""
-    out = []
-    for c in checks or []:
-        state = c.get("conclusion") or c.get("state") or c.get("status") or "?"
-        if state.upper() not in ("SUCCESS", "NEUTRAL", "SKIPPED"):
-            out.append(f"{c.get('name') or c.get('context')}: {state.lower()}")
-    return out
+def not_green(checks, has_ci):
+    """Why the checks do not count as green, or nothing."""
+    states = [(c.get("name") or c.get("context"), (c.get("conclusion") or c.get("state") or c.get("status") or "?").upper())
+              for c in checks or []]
+    red = [f"{name}: {state.lower()}" for name, state in states if state not in ("SUCCESS", "NEUTRAL", "SKIPPED")]
+    if red:
+        return "checks not green: " + ", ".join(red)
+    if has_ci and not any(state == "SUCCESS" for _, state in states):
+        return f"no check has passed on its head (a project without CI says `checks: none` in {FILE})"
+    return ""
 
 
 def refusals(p, pr, files, reviewed, approved):
@@ -174,13 +199,13 @@ def refusals(p, pr, files, reviewed, approved):
         no.append("it is a draft" if pr["isDraft"] else f"it is {pr['state'].lower()}")
     if len(reviewed) < 7 or not pr["headRefOid"].startswith(reviewed):
         no.append(f"its head is {pr['headRefOid'][:8]}, not the reviewed {reviewed[:8]}: review it again")
-    if pr["baseRefName"] != p["branch"]:
+    if pr["baseRefName"] not in ([p["branch"], p["default"]] if approved else [p["branch"]]):
         no.append(f"it goes into {pr['baseRefName']}, not {p['branch']}")
     if pr["mergeable"] != "MERGEABLE":
         no.append("it has conflicts" if pr["mergeable"] == "CONFLICTING" else "GitHub has not said yet whether it merges")
-    red = unfinished(pr["statusCheckRollup"])
+    red = not_green(pr["statusCheckRollup"], p["checks"] != "none")
     if red:
-        no.append("checks not green: " + ", ".join(red))
+        no.append(red)
     if approved:
         return no
     if not p["may_merge"]:
@@ -197,32 +222,26 @@ def cmd_merge(args):
     if args.approved is not None and not args.approved.strip():
         raise Stop("--approved needs the user's words about this PR")
     p = project(date.today())
-    wanted = "number,url,title,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,isCrossRepository,statusCheckRollup"
+    wanted = "number,url,title,state,isDraft,baseRefName,headRefOid,mergeable,isCrossRepository,statusCheckRollup,changedFiles"
     pr = json.loads(run("gh", "pr", "view", args.pr, "--json", wanted))
     number = str(pr["number"])
-    files = run("gh", "api", "--paginate", f"repos/{{owner}}/{{repo}}/pulls/{number}/files",
-                "--jq", ".[] | .filename, (.previous_filename // empty)").splitlines()
-    no = refusals(p, pr, files, args.reviewed, args.approved)
+    names = [json.loads(line) for line in run("gh", "api", f"repos/{{owner}}/{{repo}}/pulls/{number}/files", "--paginate",
+                                              "--jq", ".[] | [.filename, .previous_filename] | @json").splitlines()]
+    no = refusals(p, pr, [f for pair in names for f in pair if f], args.reviewed, args.approved)
+    if len(names) != pr["changedFiles"] and not args.approved:
+        no.append(f"GitHub lists {len(names)} of its {pr['changedFiles']} files, so what it touches is unknown")
     if no:
         raise Stop(f"#{number} not merged: " + "; ".join(no), code=1)
     if args.dry_run:
-        print(f"#{number} can be merged into {p['branch']}")
+        print(f"#{number} can be merged into {pr['baseRefName']}")
         return
     method = p["merge"] or run("gh", "repo", "view", "--json", "viewerDefaultMergeMethod",
                                "--jq", ".viewerDefaultMergeMethod").lower()
     run("gh", "pr", "merge", number, "--" + method, "--match-head-commit", pr["headRefOid"])
     if run("gh", "pr", "view", number, "--json", "state", "--jq", ".state") != "MERGED":
         raise Stop(f"#{number} is not merged yet: GitHub may have queued it", f"gh pr view {number}", 1)
-    # Deleting a branch closes the PRs based on it.
-    kept = ""
-    if not pr["isCrossRepository"]:
-        based = run("gh", "pr", "list", "--base", pr["headRefName"], "--json", "number", "--jq", ".[].number").split()
-        if based:
-            kept = f"; branch {pr['headRefName']} kept, #{', #'.join(based)} is based on it: retarget it first"
-        else:
-            run("gh", "api", "-X", "DELETE", f"repos/{{owner}}/{{repo}}/git/refs/heads/{pr['headRefName']}", check=False)
     who = f"approved by the user: {args.approved.strip()!r}" if args.approved else f"alone, stage {p['stage']}"
-    print(add_line(" ".join(f"merged {pr['url']} into {p['branch']} at {pr['headRefOid'][:8]}, {who}{kept}".split())))
+    print(add_line(" ".join(f"merged {pr['url']} into {pr['baseRefName']} at {pr['headRefOid'][:8]}, {who}".split())))
 
 
 # --- the session log -----------------------------------------------------------------------------

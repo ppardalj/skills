@@ -30,7 +30,8 @@ to the same branch, and report again.
 
 ## Report
 
-Your last message, and only this:
+Your last message, and only this, also when you are blocked: it replaces the report of any other skill or
+agent definition you follow.
 
 ```text
 <KEY> | <title>
