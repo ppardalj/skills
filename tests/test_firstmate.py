@@ -66,7 +66,7 @@ class Case(unittest.TestCase):
         self.gh = {"rules": "---\nstage: live\n---", "files": ["src/cart.py"], "queued": False, "pr": {
             "number": 7, "url": "https://github.com/acme/shop/pull/7", "title": "x", "state": "OPEN", "isDraft": False,
             "baseRefName": "main", "headRefName": "feat/x", "headRefOid": HEAD, "mergeable": "MERGEABLE",
-            "isCrossRepository": False, "changedFiles": 1, "statusCheckRollup": [{"name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}
+            "isCrossRepository": False, "labels": [], "changedFiles": 1, "statusCheckRollup": [{"name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}
 
     def git(self, *args, cwd=None):
         subprocess.run(["git", *args], cwd=cwd or self.repo, env=self.env, check=True, capture_output=True)
@@ -102,6 +102,7 @@ class ProjectTest(Case):
     def test_each_stage_allows_its_own(self):
         for front, want in ((f"stage: no-users\nuntil: {day(9)}", ("no-users", True, True)),
                             ("stage: staging\nbranch: dev", ("staging", True, False)),
+                            ("stage: internal", ("internal", True, False)),
                             ("stage: live", ("live", False, False))):
             with self.subTest(front):
                 self.write(front)
@@ -138,7 +139,8 @@ class ProjectTest(Case):
                       "stage: live\nuntil: 2030-01-01", "stage: live\nfoo: 1", "stage: live\nstage: no-users",
                       "stage: live\nagents: 0", "stage: live\nmerge: yolo", "until: 2030-01-01",
                       "stage: live\nchecks: some", 'stage: live\nwaits: "src/pay/"', "stage: live\nwaits: [a/, b/]",
-                      "stage: live\nwaits: /src/pay/", "stage: live\nwaits: ./src/pay/", "stage: live\nwaits: a/, , b/"):
+                      "stage: live\nwaits: /src/pay/", "stage: live\nwaits: ./src/pay/", "stage: live\nwaits: a/, , b/",
+                      "stage: live\nlead: shop", "stage: live\nneed-labels: a,", "stage: internal\nuntil: 2030-01-01"):
             with self.subTest(front):
                 self.write(front)
                 self.assertIn("error: .firstmate.md", self.fm("project", code=2))
@@ -210,6 +212,17 @@ class MergeTest(Case):
             with self.subTest(path):
                 self.assertFalse(fm.touches(path, ["src/pay/", "pay.py", "infra/*.tf"]))
 
+    def test_labels_make_a_pr_wait(self):
+        self.write("stage: internal\nwait-labels: risk:high, ask\nneed-labels: risk:low, risk:high")
+        out = self.fm("project")
+        self.assertIn("waits with a label: risk:high, ask\nwaits without one of: risk:low, risk:high\n", out)
+        self.refused("none of the labels it needs: risk:low, risk:high")
+        self.gh["pr"]["labels"] = [{"name": "risk:low"}, {"name": "ask"}]
+        self.refused("its label makes it wait for the user: ask")
+        self.fm("merge", "7", "--reviewed", HEAD, "--approved", "sí", "--dry-run")
+        self.gh["pr"]["labels"] = [{"name": "risk:low"}]
+        self.fm("merge", "7", "--reviewed", HEAD)
+
     def test_the_rules_change_alone_and_only_into_valid_ones(self):
         self.gh["files"] = ["a.py", ".firstmate.md"]
         self.refused("in a PR of its own", "--approved", "sí")
@@ -280,6 +293,17 @@ class LogTest(Case):
         first[0].rename(first[0].with_name("2020-01-01-000000.md"))
         self.fm("log", "back")
         self.assertEqual(2, len(list(self.state.glob("*/sessions/*.md"))))
+
+    def test_the_repos_of_a_project_share_the_lead_s_log_and_list(self):
+        self.write("stage: live\nlead: acme/office  # one team")
+        self.assertIn("led by acme/office", self.fm("project"))
+        self.fm("log", "one")
+        self.fm("ask", "-", stdin=json.dumps(DecisionsTest.ENTRY))
+        self.assertEqual(["acme-office"], [p.name for p in self.state.iterdir()])
+        self.git("remote", "set-url", "origin", "git@github.com:acme/office.git")
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        self.git("symbolic-ref", "-d", "refs/remotes/origin/HEAD")
+        self.assertIn("Mail buyers", self.fm("list"))
 
     def test_what_is_written_in_the_other_sections_stays(self):
         self.fm("log", "one")

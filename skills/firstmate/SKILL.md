@@ -17,7 +17,7 @@ Run it from the project's checkout.
 
 | | Who decides |
 |---|---|
-| Launching, resuming and stopping agents; a ticket's state, with evidence; undoing a merge of yours that broke something | You |
+| Launching, resuming and stopping agents; a ticket's state, with evidence, closing the done, superseded and duplicate ones included; undoing a merge of yours that broke something | You |
 | Merging and publishing | The project's stage: `firstmate project` says it |
 | Money, permissions, real people's data, what cannot be undone, dropping a ticket, a product question whose answer changes what gets built | The user, in every stage |
 
@@ -34,7 +34,7 @@ Run it from the project's checkout.
    `firstmate log "<text>"` starts it and prints its path. The log is your memory when the context is
    compacted: write each event as it happens, and edit its other sections in place.
 2. **The last session**: its "Next session", and `firstmate list` with the decisions still open.
-3. **The project**: `firstmate project`. With no `.firstmate.md`, and the user there, write it with them
+3. **The project**: `firstmate project`, in each repo you will touch: every repo has its own file. With no `.firstmate.md`, and the user there, write it with them
    as [PROJECT.md](PROJECT.md) says, before any other question: it decides what you can do without them.
    With the user away, everything waits for them. A stage that ends
    during the session: ask to renew it before they go.
@@ -50,19 +50,24 @@ publish alone, and what will wait for them.
 
 ## 2. Build the queue
 
-Take the tickets the mandate names, or else every open one: count them and read each, never by title
-alone. Over about fifteen, have one read-only agent do it and return a table. Each ticket is one of:
-**ready** for an agent, **the user's** (it needs a decision or an access only they have), **blocked** (by
-what), or **already done** (the evidence). Order the ready ones by the tracker's priority, then by value
-for size, and note which ones touch the same code.
+Take the tickets the mandate names, or else every open one, and class each as
+[sweep-brief.md](sweep-brief.md) says. Over about fifteen, split them among read-only agents, each with that
+brief, a scope and a file to write. An earlier sweep does not stand in for this one: work done since has
+changed the answers.
 
-Done when every ticket in the mandate has its class, and the queue is in the log.
+Then clean up with its evidence, a comment on each: close what is `done`, `superseded` or `duplicate`, and
+correct what the tracker gets wrong. `not worth it` is the user's: one decision with the whole list.
+
+Done when the classes add up to the count of tickets in scope, and the queue of `ready` ones is in the log, in
+order, with those that share code marked.
 
 ## 3. Launch
 
-One agent per ticket, up to the project's `agents at once`, reviewers counted. Two tickets that touch the
-same code, or that the project says collide, go one after the other. First look for work already under
-way on the ticket: its PRs, its branches, other threads.
+One agent per ticket, up to the project's `agents at once`, reviewers counted; with several repos, the lead's
+number holds for all. Fewer when the user will be away longer than the plan's usage lasts: go by what earlier
+logs say a limit cost (how many agents, how many hours), and near the end of the window launch nothing that
+will be cut halfway. Two tickets that touch the same code, or that the project says collide, go one after the
+other. First look for work already under way on the ticket: its PRs, its branches, other threads.
 
 A free slot goes to what is nearest to done: a PR waiting for its review, its fixes or its merge; then a
 publication to check; only then a new ticket.
@@ -77,13 +82,16 @@ Done when the launch is in the log, with the agents now running.
 ## 4. Act on each report
 
 - **PR_OPEN**: launch `ppardalj:reviewer` on it, or the repo's own reviewer, with the PR, its ticket and
-  nothing of what you think of it.
+  nothing of what you think of it. Checks still running: watch the PR, and a red one goes back to its agent.
+  The user is asked about a PR only once a review approved its head.
   - *request changes*: back to the agent that wrote it, in its thread; then a new review of the new head.
     After the third round, read the diff yourself and decide whether the ticket is the problem.
   - *inconclusive*: get the evidence it asks for, or bring it to the user.
   - *approve*: step 5. What the review lists under "For you to decide" is the user's, in every stage,
     even when the ticket asks for it. Only their own words in this conversation about that very point
     settle it, and the log quotes them.
+- **What it settled alone** (`DECIDED`): judge each one in the log's Calibration. One that was the user's goes
+  on their list before the merge.
 - **PARKED**: its question goes on the list (`firstmate ask`), and the ticket says whom it waits on, for
   what and since when. The slot is free.
 - **DONE_ALREADY**: check the evidence, then close the ticket with it.
@@ -102,7 +110,9 @@ Then see that the ticket is still open: GitHub closes a linked one when its PR m
 proof closes it.
 
 Where the stage lets you publish, publish as `.firstmate.md` says. The change is proven **once, in the first
-place where it runs**: the test environment in `staging`, production in the other two.
+place where it runs**: the test environment in `staging`, production in `no-users` and `live`, the merged tool
+or document itself in `internal`. When it will only run after somebody deploys it by hand, its ticket stays
+open, saying what to check then and who deploys.
 
 1. **The project's own check**, the one `.firstmate.md` lists: nothing else broke.
 2. **The ticket's criteria, one by one.** Green tests and the project's check do not prove them. Wake the
@@ -113,8 +123,8 @@ place where it runs**: the test environment in `staging`, production in the othe
 Then the ticket, by its record:
 
 - *Every criterion seen, or covered by the test the record names because it cannot be seen there*: it is
-  proven. In production, close it. In the test environment, it is ready for the user to publish. The board
-  names each criterion that only a test vouches for.
+  proven. Where it is meant to end up, production or an `internal` repo, close it. In the test environment, it
+  is ready for the user to publish. The board names each criterion that only a test vouches for.
 - *One fails*: back to its agent for a new PR. If what is running is now worse than before, undo it first, as
   below.
 - *One neither seen nor covered*: it stays open, and what to do is the user's.
@@ -123,8 +133,12 @@ Then the ticket, by its record:
 
 **When the user publishes** what was proven in the test environment, make the project's own check in
 production, and close each proven ticket it carried, naming the version; the others stay as they are. The card
-that asks them to publish names the criteria that failed and those nobody saw. A release still to come when the session ends goes in "Next session", with its
-tickets.
+that asks them to publish names the criteria that failed and those nobody saw. A release still to come when
+the session ends goes in "Next session", with its tickets.
+
+**Stuck in the test environment**: a change still unproven three working days after its merge (or what
+`.firstmate.md` says), with later ones behind it, holds back every release. Take it out with a revert PR, and
+its ticket goes back to its agent with the reason.
 
 **Something broke**: go back first, as the project says, and look for the cause after. The revert is a PR
 like any other, ahead of everything: its reviewer only checks that the diff is the exact inverse, and
@@ -163,8 +177,9 @@ Done when the list is empty, or the user stops.
 
 When the user says so, or the queue is empty. Launch nothing more; let the agents finish, or note where
 each one is. Fill "Findings" and "Next session" in the log, show the board, and
-`firstmate log "<summary>" --close`. A finding that came up twice is a proposal for the user: a change to
-this skill, to the project's docs, or a check.
+`firstmate log "<summary>" --close`. A finding that came up twice, or a line of Calibration that says an
+agent should have asked, or should not have, is a proposal for the user: a change to this skill, to the
+project's docs, or a check. Show them with `report retro`.
 
 Done when every ticket the session touched is in the state the log says, and no agent of yours is running
 unaccounted for.

@@ -14,20 +14,21 @@ project reads .firstmate.md from the remote's default branch, never from the wor
 was merged counts (its format: PROJECT.md of the firstmate skill). No file means the stage `live`.
 
 merge merges one PR, or says why not and changes nothing. Always: open, not a draft, its head is the
-reviewed commit, no conflict, no check red or running. And, unless the user approved this PR (--approved): some check
-passed (or the project says `checks: none`), the stage lets the firstmate merge,
-it goes into the project's branch, it comes from no fork, and it touches neither .firstmate.md nor a path
-in `waits`. The default branch is also open to it with --approved, or to the release of the project's
+reviewed commit, no conflict, no check red or running. And, unless the user approved this PR
+(--approved): some check passed (or the project says `checks: none`), the stage lets the firstmate
+merge, it goes into the project's branch, it comes from no fork, it touches neither .firstmate.md nor a
+path in `waits`, it has no label of `wait-labels` and, where the project says `need-labels`, it has one
+of those. The default branch is also open to it with --approved, or to the release of the project's
 branch when the stage publishes. A change of .firstmate.md goes in a PR of its own, into the default
-branch, and only when the new file is valid. No branch is deleted: that
-is the repo's own setting.
+branch, and only when the new file is valid. No branch is deleted: that is the repo's own setting.
 
 log appends a line with the clock's time to the open session's log, and starts one when none is open;
 --close ends the session. ask adds a decision: {question, lost_today, recommended, source}, all text, and
 optionally key (text), urgent (true), options ([text]) and figures ([{value, label, counts, excludes}],
 only measured ones). list prints the open ones, the next first.
 
-State lives in ~/.local/state/firstmate/<project>/ ($FIRSTMATE_DIR moves the folder), outside any repo.
+State lives in ~/.local/state/firstmate/<project>/ ($FIRSTMATE_DIR moves the folder), outside any repo. A
+repo whose .firstmate.md names a `lead` writes in the lead's, so several repos share one log and one list.
 Exit 0 done, 1 not allowed or not possible, 2 the call, the file or the entry is wrong. Needs git and
 gh. Python 3.9 or later, standard library only.
 """
@@ -43,8 +44,9 @@ from datetime import date, datetime
 from pathlib import Path
 
 FILE = ".firstmate.md"
-STAGES = {"no-users": (True, True), "staging": (True, False), "live": (False, False)}  # (merges, publishes)
-KEYS = ("stage", "until", "branch", "waits", "agents", "merge", "checks")
+STAGES = {"no-users": (True, True), "staging": (True, False), "internal": (True, False), "live": (False, False)}  # (merges, publishes)
+KEYS = ("stage", "until", "branch", "waits", "agents", "merge", "checks",
+        "wait-labels", "need-labels", "lead")
 METHODS = ("merge", "squash", "rebase")
 AGENTS = 3
 SKELETON = """# Firstmate session {day}
@@ -57,6 +59,10 @@ The user's words for this session: what to take, how long, whether they can be a
 ## Tickets
 | Ticket | Agent | Stage | PR | Verdict | Waits on |
 |---|---|---|---|---|---|
+
+## Calibration
+One line per thing an agent settled alone or parked: rightly settled, rightly parked, should have asked,
+should not have asked.
 
 ## Findings
 What went wrong or cost too much, each with the change it suggests.
@@ -115,7 +121,12 @@ def parse(text):
         raise Stop(f"{FILE}: merge must be one of {', '.join(METHODS)}")
     if conf.get("checks", "none") != "none":
         raise Stop(f"{FILE}: checks takes only `none`, for a project without CI")
-    conf["waits"] = [w.strip() for w in conf["waits"].split(",")] if "waits" in conf else []
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", conf.get("lead", "o/r")):
+        raise Stop(f"{FILE}: lead is the repo that leads, as owner/name")
+    for key in ("waits", "wait-labels", "need-labels"):
+        conf[key] = [w.strip() for w in conf[key].split(",")] if key in conf else []
+        if not all(conf[key]):
+            raise Stop(f"{FILE}: `{key}` has an empty entry")
     for w in conf["waits"]:
         if not re.fullmatch(r"[^\"'\[\]{}!\\]+", w) or w.startswith(("/", "./")) or ".." in w.split("/"):
             raise Stop(f"{FILE}: `waits` does not understand {w!r}", "paths from the root, like src/pay/ or *.tf, "
@@ -133,7 +144,7 @@ def project(today, repair=False):
     # By its full name, since a tag may share it, and by its commit, since FETCH_HEAD is anybody's.
     default, at = head[1], head[2]
     run("git", "fetch", "-q", "origin", f"refs/heads/{default}")
-    out = {"stage": "live", "why": "", "branch": default, "default": default, "waits": [], "idle": [],
+    out = {"stage": "live", "why": "", "branch": default, "default": default, "waits": [], "idle": [], "wait-labels": [], "need-labels": [], "lead": None,
            "agents": AGENTS, "merge": None, "checks": None, "notes": ""}
     if not run("git", "ls-tree", "--name-only", "--full-tree", at, FILE):
         out["why"] = f"{default} has no {FILE}, so everything waits for the user; PROJECT.md says how to write it"
@@ -143,9 +154,10 @@ def project(today, repair=False):
         except Stop:
             if not repair:
                 raise
-            conf = {"stage": "live", "waits": []}
+            conf = {"stage": "live", "waits": [], "wait-labels": [], "need-labels": []}
         out.update(stage=conf["stage"], branch=conf.get("branch", default), agents=int(conf.get("agents", AGENTS)),
-                   merge=conf.get("merge"), checks=conf.get("checks"), waits=conf["waits"])
+                   merge=conf.get("merge"), checks=conf.get("checks"), lead=conf.get("lead"),
+                   **{k: conf[k] for k in ("waits", "wait-labels", "need-labels")})
         tracked = run("git", "ls-tree", "-r", "-z", "--name-only", "--full-tree", at).split("\0")
         out["idle"] = [w for w in out["waits"] if not any(touches(f, [w]) for f in tracked)]
         if conf["stage"] == "no-users":
@@ -167,7 +179,14 @@ def cmd_project(args):
     print(f"stage: {p['stage']}" + (f" ({p['why']})" if p["why"] else ""))
     print(f"merges alone: {'yes, into ' + p['branch'] if p['may_merge'] else 'no, the user approves each PR'}")
     print(f"publishes alone: {'yes' if p['may_publish'] else 'no, the user publishes'}")
-    print(f"always waits: {', '.join([FILE, *p['waits']])}\nagents at once: {p['agents']}")
+    print(f"always waits: {', '.join([FILE, *p['waits']])}")
+    if p["wait-labels"]:
+        print(f"waits with a label: {', '.join(p['wait-labels'])}")
+    if p["need-labels"]:
+        print(f"waits without one of: {', '.join(p['need-labels'])}")
+    print(f"agents at once: {p['agents']}")
+    if p["lead"]:
+        print(f"led by {p['lead']}: one log and one list of decisions")
     if p["idle"]:
         print(f"warning: `waits` matches no file today with {', '.join(p['idle'])}: is it well written?")
     if p["notes"]:
@@ -225,6 +244,12 @@ def refusals(p, pr, files, reviewed, approved):
         no.append(f"the user approves each PR in the stage {p['stage']}" + (f" ({p['why']})" if p["why"] else ""))
     if pr["isCrossRepository"]:
         no.append("it comes from a fork, so it waits for the user")
+    labels = [label["name"] for label in pr["labels"]]
+    marked = [label for label in labels if label in p["wait-labels"]]
+    if marked:
+        no.append("its label makes it wait for the user: " + ", ".join(marked))
+    if p["need-labels"] and not set(labels) & set(p["need-labels"]):
+        no.append(f"it has none of the labels it needs: {', '.join(p['need-labels'])}")
     held = [f for f in files if touches(f, [FILE, *p["waits"]])]
     if held:
         no.append("it touches what always waits for the user: " + ", ".join(held[:5]))
@@ -235,7 +260,7 @@ def cmd_merge(args):
     if args.approved is not None and not args.approved.strip():
         raise Stop("--approved needs the user's words about this PR")
     p = project(date.today(), repair=bool(args.approved))
-    wanted = "number,url,title,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,isCrossRepository,statusCheckRollup,changedFiles"
+    wanted = "number,url,title,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,isCrossRepository,statusCheckRollup,changedFiles,labels"
     pr = json.loads(run("gh", "pr", "view", args.pr, "--json", wanted))
     number = str(pr["number"])
     names = [json.loads(line) for line in run("gh", "api", f"repos/{{owner}}/{{repo}}/pulls/{number}/files", "--paginate",
@@ -275,9 +300,15 @@ def base():
 
 
 def home():
-    """The folder of this project, the same from any of its worktrees."""
+    """The folder of this project, the same from any of its worktrees and in every repo its lead leads."""
     url = run("git", "remote", "get-url", "origin", check=False).stdout.strip()
-    if url:
+    if url and run("git", "rev-parse", "-q", "--verify", "origin/HEAD", check=False).returncode:
+        run("git", "remote", "set-head", "origin", "--auto", check=False)
+    # As last fetched: a line of the log is not worth a trip to the remote.
+    lead = re.search(r"^lead:\s*([\w.-]+/[\w.-]+)\s*(?:#.*)?$", run("git", "show", f"origin/HEAD:{FILE}", check=False).stdout, re.M)
+    if lead:
+        name = lead[1].replace("/", "-")
+    elif url:
         name = "-".join(re.split(r"[/:\\]", re.sub(r"\.git$", "", url.rstrip("/")))[-2:])
     else:
         name = Path(run("git", "rev-parse", "--path-format=absolute", "--git-common-dir")).parent.name

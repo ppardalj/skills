@@ -37,13 +37,25 @@ Never two agents in the cart.
 | `waits` | Paths from the root, separated by commas, without quotes: `src/pay/`, `*.tf`, `packages/*/billing/`. A PR that touches one waits for the user in every stage. A name without a folder counts at any depth, a folder covers all it holds, and `firstmate project` warns of one that matches nothing |
 | `agents` | How many work at once, reviewers counted. Default: 3 |
 | `merge` | `merge`, `squash` or `rebase`. Default: the repo's |
+| `wait-labels` | Labels, separated by commas. A PR with one of them waits for the user: for a repo whose reviewer or CI already marks what is delicate |
+| `need-labels` | A PR without any of these waits for the user: so one that nobody has marked yet does not slip by |
+| `lead` | `owner/name` of the repo that leads, in a project of several (below) |
 | `checks` | `none`, only for a project without CI. Without it, a PR on which no check has passed waits for the user |
 
 | `stage` | When | Merges | Publishes |
 |---|---|---|---|
 | `no-users` | Production exists, but nobody outside the team uses it: no real people's data, no real payments | The firstmate | The firstmate |
 | `staging` | It has users, and `branch` deploys to a test environment | The firstmate, into `branch` | The user |
+| `internal` | Merging reaches nobody outside the team: tools, docs, or code that somebody deploys by hand later | The firstmate | The user |
 | `live` | It has users, and merging reaches them | The user | The user |
+
+**A project of several repos.** Each repo has its own file, with its stage and its paths; the others name the
+`lead`, and the lead's prose lists them with where they are checked out. The log and the decisions are one, in
+the lead's folder.
+
+**What agents must follow here and would not guess** goes in a section `## For the agents`: the form of the
+proof's record when something reads it, how commits are signed, what is off limits. Link to the doc that owns
+the rule.
 
 What stays out, because it has its own place: how the project is tested (its `verify` and `run` skills),
 where its tickets are (its issue-tracking doc, `.youtrack.json`), its code rules (`CLAUDE.md`, ADRs), and
