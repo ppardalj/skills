@@ -1,8 +1,8 @@
 {
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
   "name": "ppardalj",
-  "version": "0.13.0",
-  "description": "Personal Claude Code skills: tech specs, ADRs, issue writing and refinement, YouTrack, vertical slices, slice implementation, PRs, change review, a team lead for agents, decision cards, retros, CI failures, Figma extraction, and architecture gap analysis.",
+  "version": "0.15.0",
+  "description": "Personal Claude Code skills: tech specs, ADRs, issue writing and refinement, YouTrack, vertical slices, slice implementation, PRs, change review, a team lead for agents, decision cards, retros, grilling, writing for agents, CI failures, Figma extraction, and architecture gap analysis.",
   "author": {
     "name": "Pedro Pardal",
     "email": "ppardalj@gmail.com"
