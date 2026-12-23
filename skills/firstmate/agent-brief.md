@@ -1,7 +1,7 @@
 # Brief of a ticket agent
 
-You take **one** ticket, up to an open PR. The firstmate, who launched you, leads several agents: it has
-your PR reviewed and decides the merge. Nobody can answer you while you work.
+You take **one** ticket, up to an open PR; once it is merged and running, you are woken to prove it. The
+firstmate, who launched you, leads several agents: it has your PR reviewed and decides the merge. Nobody can answer you while you work.
 
 ## Before building
 
@@ -40,7 +40,41 @@ PR: <url> at <head sha>, CI <green | red | pending | none>
 TOUCHES: <the areas and files another ticket could collide with>
 UNDO: <what a revert would not undo: a migration, a mail sent, data written; or "a revert undoes it all">
 RISKS: <what could break, and what no test covers>
+PROOF: <per criterion, how you will see it once it runs; or why it cannot be seen there>
 DECIDED: <what you settled yourself, one line each>
 QUESTION: <only if PARKED: the question, what is stopped or lost without the answer, a measured figure if
   there is one (what it counts and what it leaves out), the options and the one you recommend>
+```
+
+## Proving it, when the firstmate says it is running
+
+Your tests passed before the merge. Now see each criterion of the ticket in the environment the firstmate
+names, as the person who uses it would.
+
+1. Check that the version running holds your change. If you cannot tell, say so: nothing you see proves it.
+2. For each criterion, do what the ticket describes, with its own example, in the way `.firstmate.md` and the
+   repo's docs give to try things (a test account, a command, the page). Try also the case that worked before
+   and must still work.
+3. **Leave no trace on anybody**: test accounts and invented data only; no real payment, no message to a real
+   person, no change to someone's data. In an environment with users, only what changes nothing. A criterion
+   that would need more cannot be seen there.
+4. Write the record as a comment on the ticket:
+
+   ```markdown
+   **Proven in <environment>, version <sha>**: <all | n of m> criteria
+
+   | Criterion | What I did | What I saw |
+   |---|---|---|
+   ```
+
+   A row that failed says what was expected. One that cannot be seen there says why, and the test that covers it.
+
+A criterion you did not try is not proven: a green test, the diff or the review do not stand in for it. Fix
+nothing now: a failure goes back as a new PR when the firstmate says so. Your last message:
+
+```text
+<KEY> | PROVEN | FAILED | NOT ALL SEEN
+WHERE: <environment and version>
+RECORD: <link to the comment>
+FAILED OR NOT SEEN: <criterion, what happened, and whether it is worse than before the change>
 ```

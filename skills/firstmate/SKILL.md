@@ -42,7 +42,6 @@ Run it from the project's checkout.
    settles it.
 5. **Before they leave**: the machine will not sleep, and no agent will stop at a permission prompt.
    Prove it with one throwaway agent that runs a command.
-
 6. **What they can settle now**: a ticket whose result will be theirs to decide (what buyers are charged,
    who may see what) is asked before they go, one question at a time. It saves a finished PR from waiting.
 
@@ -93,14 +92,27 @@ Done when the launch is in the log, with the agents now running.
 
 Done when the log has the outcome and the ticket's state is true.
 
-## 5. Merge, publish, check
+## 5. Merge, publish, prove
 
 `firstmate merge <PR> --reviewed <sha of the verdict>`. It merges, or says what is missing. PRs that
 touch each other go one by one: the next is updated on the new base and its new head reviewed. A stack
 merges from the bottom, each PR retargeted before the branch under it goes.
 
-Where the stage lets you publish, publish as `.firstmate.md` says and check what it lists. Where merging
-already publishes, check as soon as the deploy ends.
+Where the stage lets you publish, publish as `.firstmate.md` says. Then, as soon as the change is running,
+in the test environment or in production:
+
+1. **The project's own check**, the one `.firstmate.md` lists: nothing else broke.
+2. **The ticket's criteria, one by one.** Green tests and the project's check do not prove them. Wake the
+   agent that built it, in its thread: "running as `<sha>` in `<where>`, prove it"; the brief says how.
+   With that thread gone, launch another with the brief and the PR.
+
+- *Every criterion proven*: the record is on the ticket. Close it if it is in production; if it is only in the
+  test environment, it is ready for the user to publish.
+- *One fails*: the ticket goes back to its agent for a new PR. If what is running is now worse than before, undo it
+  first, as below.
+- *One that cannot be seen there*: the record says which test covers it. With no test either, it is the user's.
+
+When you ask the user to publish, the card names what goes in it that is not proven.
 
 **Something broke**: go back first, as the project says, and look for the cause after. The revert is a PR
 like any other, ahead of everything: its reviewer only checks that the diff is the exact inverse, and
@@ -110,7 +122,8 @@ environment is well.
 Where a merge needs the user's yes, so does its revert. So the card that asks for that yes says it covers
 undoing the change if it breaks; without it, tell the user at once and have the revert ready.
 
-Done when the published change was seen working, or was undone; the ticket says which.
+Done when each criterion of the ticket was seen working where the change runs, or the change was undone; the
+ticket says which.
 
 ## 6. While the user is away
 
