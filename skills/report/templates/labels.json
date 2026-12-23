@@ -1,0 +1,12 @@
+{
+  "kinds": {
+    "architecture": {"one": "arquitectura", "many": "de arquitectura", "chip": "Arquitectura", "tone": "tone-good",
+                     "meaning": "El código cambia y el fallo ya no puede existir."},
+    "guardrail": {"one": "barrera", "many": "barreras", "chip": "Barrera", "tone": "tone-good",
+                  "meaning": "El fallo salta en rojo: un test, un control, un hook."},
+    "tooling": {"one": "herramienta", "many": "herramientas", "chip": "Herramienta", "tone": "tone-info",
+                "meaning": "Un programa hace bien lo que hoy se improvisa."},
+    "steering": {"one": "instrucción", "many": "instrucciones", "chip": "Instrucción", "tone": "tone-warn",
+                 "meaning": "Texto que orienta al agente. Es lo más débil."}
+  }
+}

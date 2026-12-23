@@ -1,0 +1,56 @@
+<!-- The pieces card.html and retro.html are built from. scripts/report fills each $slot with
+     HTML-escaped data; a part starts at its "part:" line and ends at the next one. -->
+<!-- part: text -->
+<p>$lead$text</p>
+<!-- part: text-muted -->
+<p class="m">$lead$text</p>
+<!-- part: lead -->
+<b>$lead</b>&#32;
+<!-- part: heading -->
+<h2>$text</h2>
+<!-- part: figures -->
+<div class="nums">$figures</div>
+<!-- part: figure -->
+<div><b class="$tone">$value</b><span>$label</span><span class="m"><b>Cuenta:</b> $counts. <b>Deja fuera:</b> $excludes.</span></div>
+<!-- part: before-after -->
+<div class="ba"><div class="col"><h3>$before_title</h3><div class="st">$before</div></div>
+<div class="col"><h3>$after_title</h3><div class="st">$after</div></div></div>
+<!-- part: step -->
+<div class="step$mark">$text</div>
+<!-- part: arrow -->
+<div class="ar">↓</div>
+<!-- part: table -->
+<div class="tw"><table><tr>$head</tr>
+$rows</table></div>
+<!-- part: th -->
+<th>$text</th>
+<!-- part: td -->
+<td$mark>$text</td>
+<!-- part: tr -->
+<tr>$cells</tr>
+<!-- part: options -->
+<div class="os">$options</div>
+<!-- part: option -->
+<div class="o$recommended"><b>$key</b><div><p><b>$title</b>$recommended_label</p><p class="m">$means</p></div></div>
+<!-- part: recommended-label -->
+ (recomendada)
+<!-- part: why -->
+<p><b>Por qué la $key:</b> $why</p>
+<!-- part: quiz -->
+<h2>Para repasar: elige una respuesta en cada pregunta</h2>
+<div class="quiz">$questions</div>
+<!-- part: question -->
+<fieldset class="q"><legend>$q</legend>$choices<p class="fb good"><b>Correcto:</b> $why</p><p class="fb bad"><b>No, es la $right_letter:</b> $why</p></fieldset>
+<!-- part: choice -->
+<label class="ch"><input type="radio" name="$name" value="$value" class="c$right"><b>$letter</b> $text</label>
+<!-- part: kind -->
+<div><b class="$tone">$count $name</b><span>$meaning</span></div>
+<!-- part: item -->
+<details class="item"$open><summary><span class="n">$n</span><span class="t">$title</span><span class="c $tone">$chip</span></summary><div class="b">
+<p><b>Qué pasó.</b> $happened</p>
+<p><b>Remedio.</b> $remedy</p>
+$why_not_stronger<p class="m">Dónde: $where</p></div></details>
+<!-- part: why-not-stronger -->
+<p class="m"><b>Por qué no algo más fuerte.</b> $why</p>
+<!-- part: retro-lead -->
+<p>$lead</p>

@@ -24,7 +24,7 @@ The user has asked for a **retrospective**. You are suggesting improvements to t
 
 4. Design a **remedy** for each candidate, walking the ladder in [Remedy types](#remedy-types) from the top and stopping at the first rung that would prevent the problem. Every candidate ends with one remedy type, and any remedy below architecture states in one line why the rungs above it don't work.
 
-5. Present the candidates to the user, labelled with their remedy type, in order of severity, breaking ties by ladder order.
+5. Present the candidates to the user with the `report` skill (`report retro`), labelled with their remedy type, in order of severity, breaking ties by ladder order. Its decision is which of them to put in place.
 
 ### Remedy types
 

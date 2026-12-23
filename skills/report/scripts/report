@@ -1,0 +1,459 @@
+#!/usr/bin/env python3
+"""Reports for the user, each kind always in the same shape: a page rendered from a JSON file through
+the templates in ../templates/.
+
+Usage:
+  report card  <data.json> [--out FILE] [--templates DIR] [--json]
+  report retro <data.json> [--out FILE] [--templates DIR] [--json]
+
+card draws a decision card, retro a retrospective. The JSON fields of each, with an example, are in
+../REFERENCE.md. Every value is HTML-escaped (**bold**, `code` and [text](https://…) are the only
+markup) except a context block {"html": …}.
+
+The page goes to --out, else next to the JSON with .html; its path is printed as TOON (`page: …`), or
+JSON with --json. A change to how reports look goes into the templates, never into one page.
+
+No arguments, -h or --help print the help and write nothing. Exit 0 done, 1 the templates are broken,
+2 the call or the data is wrong (the field is named). Python 3.9 or later, standard library only.
+"""
+
+import argparse
+import html
+import json
+import re
+import string
+import sys
+from pathlib import Path
+
+TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
+REFERENCE = "REFERENCE.md of the report skill"
+TONES = {"good", "info", "warn", "bad"}
+MARKS = {"bad", "ok"}
+KINDS = ("architecture", "guardrail", "tooling", "steering")  # strongest first
+CARD_WORDS = 80  # the target is about 60 words of the card's own text, the drawn context apart
+
+HELP = {
+    "usage": "report card|retro <data.json> [--out FILE] [--templates DIR] [--json]",
+    "commands": [
+        {"name": "card", "summary": "a decision card: question, context blocks, options, the default"},
+        {"name": "retro", "summary": "a retrospective: improvements by severity, counts per kind, the decision"},
+    ],
+    "flags": [
+        {"flag": "--out FILE", "default": "<data>.html", "meaning": "where the page is written"},
+        {"flag": "--templates DIR", "default": "the skill's templates/",
+         "meaning": "the template folder, to try a template change before committing it"},
+        {"flag": "--json", "default": "off", "meaning": "print JSON instead of TOON"},
+        {"flag": "-h, --help", "default": "", "meaning": "this help; writes nothing"},
+    ],
+    "examples": [
+        "report card decision.json",
+        "report retro retro.json --out ~/reports/retro.html",
+        "report card decision.json --out decision.html --json",
+        "report retro --help",
+    ],
+}
+SUB_HELP = {
+    "card": "report card <data.json> [--out FILE] [--templates DIR] [--json]",
+    "retro": "report retro <data.json> [--out FILE] [--templates DIR] [--json]",
+}
+
+
+# --- TOON: the subset this tool prints (objects, primitive arrays, uniform tables), tab-delimited ---
+
+def toon_str(value):
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    s = str(value)
+    if (not s or s != s.strip() or s in ("true", "false", "null") or s.startswith("-")
+            or re.fullmatch(r"-?\d+(\.\d+)?([eE][+-]?\d+)?", s) or re.search(r'[:"\\\[\]{}\t\n\r]', s)):
+        return json.dumps(s, ensure_ascii=False)
+    return s
+
+
+def toon(obj):
+    lines = []
+    for key, value in obj.items():
+        if isinstance(value, list) and value and all(isinstance(v, dict) for v in value):
+            fields = list(value[0])
+            lines.append(f"{key}[{len(value)}\t]{{{chr(9).join(fields)}}}:")
+            lines += ["  " + "\t".join(toon_str(row[f]) for f in fields) for row in value]
+        elif isinstance(value, list):
+            lines.append(f"{key}[{len(value)}\t]: " + "\t".join(map(toon_str, value)) if value else f"{key}[0]:")
+        else:
+            lines.append(f"{key}: {toon_str(value)}")
+    return "\n".join(lines) + "\n"
+
+
+def emit(obj, as_json):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False, indent=2) + "\n" if as_json else toon(obj))
+
+
+def fail(error, hint, code, as_json, **extra):
+    emit({"error": error, **extra, "hint": hint}, as_json)
+    sys.exit(code)
+
+
+# --- the command line ---
+
+class Parser(argparse.ArgumentParser):
+    """argparse whose help and usage errors follow ADR-004: TOON (or JSON) on stdout, errors exit 2."""
+
+    as_json = False
+    help_data = None
+
+    def print_help(self, file=None):
+        emit(self.help_data, Parser.as_json)
+
+    def error(self, message):
+        valid = sorted({s for a in self._actions for s in a.option_strings}
+                       | {c for a in self._actions if isinstance(a, argparse._SubParsersAction) for c in a.choices})
+        fail(message, f"{self.prog} --help", 2, Parser.as_json, valid=valid)
+
+
+def build_parser():
+    parser = Parser(prog="report", add_help=True)
+    parser.help_data = HELP
+    commands = parser.add_subparsers(dest="command", parser_class=Parser, required=True)
+    parser.subs = {}
+    for name in ("card", "retro"):
+        sub = commands.add_parser(name, prog=f"report {name}")
+        sub.help_data = {**HELP, "usage": SUB_HELP[name], "commands": [],
+                         "examples": [e for e in HELP["examples"] if e.startswith(f"report {name} ")]}
+        sub.add_argument("data")
+        sub.add_argument("--out")
+        sub.add_argument("--templates")
+        sub.add_argument("--json", action="store_true")
+        parser.subs[name] = sub
+    return parser
+
+
+# --- the data: checked before anything is drawn, each error naming its field ---
+
+class DataError(Exception):
+    def __init__(self, field, message, hint=None):
+        super().__init__(f"{field}: {message}")
+        self.field = field
+        self.hint = hint or f"fix {field} in the JSON; its fields are in {REFERENCE}"
+
+
+def join(path, key):
+    return f"{path}.{key}" if path else key
+
+
+def fields(value, path, required, optional=()):
+    if not isinstance(value, dict):
+        raise DataError(path or "(top)", "must be an object")
+    unknown = sorted(set(value) - set(required) - set(optional))
+    if unknown:
+        raise DataError(join(path, unknown[0]), "unknown field",
+                        f"valid fields here: {', '.join(list(required) + list(optional))}")
+    for key in required:
+        if key not in value:
+            meaning = required[key] if isinstance(required, dict) else ""
+            raise DataError(join(path, key), "missing" + (f": {meaning}" if meaning else ""),
+                            f"add \"{key}\" to {path or 'the top level'}" + (f": {meaning}" if meaning else ""))
+    return value
+
+
+def text(value, path, blank=False):
+    if not isinstance(value, str) or (not blank and not value.strip()):
+        raise DataError(path, "must be a non-empty string" if not blank else "must be a string")
+    return value
+
+
+def items(value, path, low=1, high=None, why=""):
+    if not isinstance(value, list) or len(value) < low or (high and len(value) > high):
+        span = f"{low} to {high}" if high else f"at least {low}"
+        raise DataError(path, f"must be a list of {span}" + (f" ({why})" if why else ""))
+    return value
+
+
+def flag(value, path):
+    if not isinstance(value, bool):
+        raise DataError(path, "must be true or false")
+    return value
+
+
+# --- the templates ---
+
+class TemplateError(Exception):
+    pass
+
+
+class Templates:
+    def __init__(self, folder):
+        self.folder = Path(folder)
+        self.css = self.read("report.css")
+        self.parts = {}
+        for match in re.finditer(r"<!-- part: ([\w-]+) -->\n(.*?)(?=\n<!-- part: |\Z)", self.read("parts.html"), re.S):
+            self.parts[match.group(1)] = match.group(2).removesuffix("\n")
+        try:
+            self.labels = json.loads(self.read("labels.json"))
+        except json.JSONDecodeError as e:
+            raise TemplateError(f"{self.folder / 'labels.json'}: {e}") from e
+
+    def read(self, name):
+        try:
+            return (self.folder / name).read_text(encoding="utf-8")
+        except OSError as e:
+            raise TemplateError(f"{self.folder / name}: {e.strerror}") from e
+
+    def fill(self, where, template, slots):
+        try:
+            return string.Template(template).substitute(slots)
+        except KeyError as e:
+            raise TemplateError(f"{where}: slot ${e.args[0]} has no value") from e
+        except ValueError as e:
+            raise TemplateError(f"{where}: {e}") from e
+
+    def part(self, _part, **slots):
+        if _part not in self.parts:
+            raise TemplateError(f"{self.folder / 'parts.html'}: no part named {_part}")
+        return self.fill(f"parts.html, part {_part}", self.parts[_part], slots)
+
+    def page(self, name, **slots):
+        return self.fill(name, self.read(name), {"css": self.css, **slots})
+
+
+def inline(value):
+    """Escapes a value; **bold**, `code` and [text](https://…) are the only markup it keeps."""
+    s = html.escape(str(value), quote=False)
+    s = re.sub(r"`([^`]+)`", r"<code>\1</code>", s)
+    s = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", s)
+    return re.sub(r"\[([^\]]+)\]\((https?://[^\s)\"<>]+)\)", r'<a href="\2" target="_blank" rel="noopener">\1</a>', s)
+
+
+# --- drawing ---
+
+def marked(value, path):
+    """A step or a table cell: a string, or {"text", "mark": "bad"|"ok"}."""
+    if isinstance(value, str):
+        return value, ""
+    fields(value, path, ("text",), ("mark",))
+    mark = value.get("mark", "")
+    if mark and mark not in MARKS:
+        raise DataError(join(path, "mark"), f"must be one of {', '.join(sorted(MARKS))}")
+    return text(value["text"], join(path, "text"), blank=True), mark
+
+
+def check_figure(f, p):
+    """A figure {value, label, counts, excludes, tone?}, or DataError naming its first wrong field."""
+    fields(f, p, {"value": "the number as shown", "label": "what the number is",
+                  "counts": "what the figure counts, e.g. «pedidos por fecha de compra, cancelados incluidos»",
+                  "excludes": "what the figure leaves out, e.g. «los pedidos de prueba»"}, ("tone",))
+    if not isinstance(f["value"], (str, int, float)) or isinstance(f["value"], bool):
+        raise DataError(join(p, "value"), "must be a string or a number")
+    tone = f.get("tone")
+    if tone is not None and tone not in TONES:
+        raise DataError(join(p, "tone"), f"must be one of {', '.join(sorted(TONES))}")
+    for key in ("label", "counts", "excludes"):
+        text(f[key], join(p, key))
+    return f
+
+
+def block(t, b, path):
+    kinds = [k for k in ("text", "heading", "figures", "before_after", "table", "html") if k in b] \
+        if isinstance(b, dict) else []
+    if len(kinds) != 1:
+        raise DataError(path, "a context block holds exactly one of text, heading, figures, before_after, "
+                              "table, html")
+    kind = kinds[0]
+    if kind == "text":
+        fields(b, path, ("text",), ("lead", "muted"))
+        lead = t.part("lead", lead=inline(text(b["lead"], join(path, "lead")))) if "lead" in b else ""
+        muted = flag(b.get("muted", False), join(path, "muted"))
+        return t.part("text-muted" if muted else "text", lead=lead, text=inline(text(b["text"], join(path, "text"))))
+    fields(b, path, (kind,))
+    path = join(path, kind)
+    value = b[kind]
+    if kind == "heading":
+        return t.part("heading", text=inline(text(value, path)))
+    if kind == "html":
+        return text(value, path)
+    if kind == "figures":
+        drawn = []
+        for i, f in enumerate(items(value, path)):
+            check_figure(f, f"{path}[{i}]")
+            tone = f.get("tone")
+            drawn.append(t.part("figure", value=inline(f["value"]), tone=f"tone-{tone}" if tone else "",
+                                label=inline(f["label"]), counts=inline(f["counts"]), excludes=inline(f["excludes"])))
+        return t.part("figures", figures="".join(drawn))
+    if kind == "before_after":
+        fields(value, path, ("before", "after"), ("before_title", "after_title"))
+
+        def steps(key):
+            drawn = []
+            for i, s in enumerate(items(value[key], join(path, key))):
+                body, mark = marked(s, f"{join(path, key)}[{i}]")
+                drawn.append(t.part("step", text=inline(body), mark=f" {mark}" if mark else ""))
+            return t.part("arrow").join(drawn)
+
+        return t.part("before-after", before=steps("before"), after=steps("after"),
+                      before_title=inline(text(value.get("before_title", "Antes"), join(path, "before_title"))),
+                      after_title=inline(text(value.get("after_title", "Después"), join(path, "after_title"))))
+    # table
+    fields(value, path, ("head", "rows"))
+    head = items(value["head"], join(path, "head"))
+    width = len(head)
+    rows = []
+    for i, row in enumerate(items(value["rows"], join(path, "rows"))):
+        p = f"{join(path, 'rows')}[{i}]"
+        items(row, p, width, width, why="as many cells as head")
+        cells = []
+        for j, cell in enumerate(row):
+            body, mark = marked(cell, f"{p}[{j}]")
+            cells.append(t.part("td", text=inline(body), mark=f' class="{mark}"' if mark else ""))
+        rows.append(t.part("tr", cells="".join(cells)))
+    return t.part("table", head="".join(t.part("th", text=inline(text(h, f"{join(path, 'head')}[{i}]", blank=True)))
+                                        for i, h in enumerate(head)), rows="\n".join(rows))
+
+
+def decision(t, d, path):
+    """The options, the why of the recommended one and the default: drawn alike on cards and retros."""
+    options = items(d["options"], join(path, "options"), 2, 3, why="a card has two or three options")
+    drawn, recommended = [], []
+    for i, o in enumerate(options):
+        p = f"{join(path, 'options')}[{i}]"
+        fields(o, p, {"key": "the letter, A", "title": "the option in a few words",
+                      "means": "what it means for the user"}, ("recommended",))
+        if flag(o.get("recommended", False), join(p, "recommended")):
+            recommended.append(o)
+        drawn.append(t.part("option", key=inline(text(o["key"], join(p, "key"))),
+                            title=inline(text(o["title"], join(p, "title"))),
+                            means=inline(text(o["means"], join(p, "means"))),
+                            recommended=" r" if o.get("recommended") else "",
+                            recommended_label=t.part("recommended-label") if o.get("recommended") else ""))
+    if len(recommended) != 1:
+        raise DataError(join(path, "options"), f"exactly one option is recommended, found {len(recommended)}",
+                        "set \"recommended\": true on the option you recommend, and on no other")
+    why = t.part("why", key=inline(recommended[0]["key"]), why=inline(text(d["why"], join(path, "why")))) \
+        if "why" in d else ""
+    return {"options": t.part("options", options="".join(drawn)), "why": why,
+            "if_no_answer": inline(text(d["if_no_answer"], join(path, "if_no_answer")))}
+
+
+def quiz(t, data):
+    """Two or three test questions on consequences: three or four choices, one right, the why shown
+    once the user picks one."""
+    if "quiz" not in data:
+        return ""
+    questions = []
+    for i, q in enumerate(items(data["quiz"], "quiz", 1, 3, why="two or three questions")):
+        path = f"quiz[{i}]"
+        fields(q, path, {"q": "the question", "choices": "three or four answers to pick from",
+                         "right": "the index of the right choice, from 0", "why": "why it is the right one"})
+        choices = items(q["choices"], f"{path}.choices", 3, 4, why="one right, the others plausible")
+        right = q["right"]
+        if not isinstance(right, int) or isinstance(right, bool) or not 0 <= right < len(choices):
+            raise DataError(f"{path}.right", f"must be the index of a choice, 0 to {len(choices) - 1}")
+        drawn = "".join(
+            t.part("choice", name=f"q{i}", value=str(j), right=" ok" if j == right else "",
+                   letter="ABCD"[j], text=inline(text(c, f"{path}.choices[{j}]")))
+            for j, c in enumerate(choices))
+        questions.append(t.part("question", q=inline(text(q["q"], f"{path}.q")), choices=drawn,
+                                right_letter="ABCD"[right], why=inline(text(q["why"], f"{path}.why"))))
+    return t.part("quiz", questions="".join(questions))
+
+
+def words(*values):
+    return sum(len(re.findall(r"\w+", v)) for v in values)
+
+
+def render_card(data, t):
+    fields(data, "", {"eyebrow": "where we are, in one line", "question": "the decision, as a question",
+                      "options": "two or three options", "if_no_answer": "what happens if the user does not answer"},
+           ("context", "why", "quiz"))
+    context = [block(t, b, f"context[{i}]") for i, b in enumerate(items(data.get("context", []), "context", 0))]
+    slots = decision(t, data, "")
+    own = words(data["question"], data.get("why", ""), data["if_no_answer"],
+                *[f"{o['title']} {o['means']}" for o in data["options"]])
+    page = t.page("card.html", title=html.escape(text(data["question"], "question"), quote=False),
+                  eyebrow=inline(text(data["eyebrow"], "eyebrow")), question=inline(data["question"]),
+                  context="\n".join(context), quiz=quiz(t, data), **slots)
+    return page, {"words": own}
+
+
+def render_retro(data, t):
+    fields(data, "", {"eyebrow": "where we are, in one line", "title": "the retrospective's headline",
+                      "items": "the improvements, most severe first",
+                      "decision": "{question, options, why, if_no_answer}"}, ("lead", "open_first", "quiz"))
+    open_first = data.get("open_first", 3)
+    if not isinstance(open_first, int) or isinstance(open_first, bool) or open_first < 0:
+        raise DataError("open_first", "must be a whole number, 0 or more")
+    kinds = t.labels.get("kinds", {})
+    if set(KINDS) - set(kinds):
+        raise TemplateError(f"{t.folder / 'labels.json'}: kinds needs {', '.join(KINDS)}")
+    drawn, counts = [], {k: 0 for k in KINDS}
+    for i, item in enumerate(items(data["items"], "items")):
+        p = f"items[{i}]"
+        fields(item, p, {"title": "the improvement in one line", "kind": ", ".join(KINDS),
+                         "happened": "what happened", "remedy": "the remedy", "where": "where it goes"},
+               ("why_not_stronger",))
+        kind = item["kind"]
+        if kind not in KINDS:
+            raise DataError(join(p, "kind"), f"must be one of {', '.join(KINDS)}")
+        if kind != KINDS[0] and "why_not_stronger" not in item:
+            raise DataError(join(p, "why_not_stronger"), f"missing: why no remedy stronger than {kind} works")
+        counts[kind] += 1
+        stronger = t.part("why-not-stronger", why=inline(text(item["why_not_stronger"], join(p, "why_not_stronger")))) \
+            if "why_not_stronger" in item else ""
+        drawn.append(t.part("item", n=i + 1, open=" open" if i < open_first else "",
+                            title=inline(text(item["title"], join(p, "title"))), tone=kinds[kind]["tone"],
+                            chip=html.escape(kinds[kind]["chip"], quote=False),
+                            **{k: inline(text(item[k], join(p, k)))
+                               for k in ("happened", "remedy", "where")},
+                            why_not_stronger=stronger))
+    summary = "".join(t.part("kind", tone=kinds[k]["tone"], count=n,
+                             name=html.escape(kinds[k]["one" if n == 1 else "many"], quote=False),
+                             meaning=html.escape(kinds[k]["meaning"], quote=False)) for k, n in counts.items() if n)
+    d = fields(data["decision"], "decision", {"question": "the decision, as a question", "options": "two or three",
+                                              "if_no_answer": "what happens if the user does not answer"}, ("why",))
+    lead = t.part("retro-lead", lead=inline(text(data["lead"], "lead"))) if "lead" in data else ""
+    page = t.page("retro.html", title=html.escape(text(data["title"], "title"), quote=False),
+                  eyebrow=inline(text(data["eyebrow"], "eyebrow")), lead=lead, kinds=summary,
+                  items="".join(drawn), question=inline(text(d["question"], "decision.question")),
+                  quiz=quiz(t, data), **decision(t, d, "decision"))
+    return page, {}
+
+
+RENDER = {"card": render_card, "retro": render_retro}
+
+
+def main(argv):
+    Parser.as_json = "--json" in argv
+    parser = build_parser()
+    if not argv:
+        parser.print_help()
+        return 0
+    if argv[0] not in ("card", "retro", "-h", "--help", "--json"):
+        parser.error(f"unknown command or flag: {argv[0]}")
+    args, rest = parser.parse_known_args(argv)
+    if rest:
+        parser.subs[args.command].error(f"unrecognized arguments: {' '.join(rest)}")
+    src = Path(args.data).expanduser().absolute()
+    try:
+        data = json.loads(src.read_text(encoding="utf-8"))
+    except OSError as e:
+        fail(f"{src}: {e.strerror}", "pass the path of an existing JSON file", 2, args.json)
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        fail(f"{src}: not valid JSON ({e})", f"python3 -m json.tool {src}", 2, args.json)
+    try:
+        page, extra = RENDER[args.command](data, Templates(args.templates or TEMPLATES))
+    except DataError as e:
+        fail(f"{src.name}: {e}", e.hint, 2, args.json, field=e.field)
+    except TemplateError as e:
+        fail(f"template: {e}", "check the templates folder (--templates, else the skill's templates/)", 1, args.json)
+    out = Path(args.out).expanduser().absolute() if args.out else src.with_suffix(".html")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(page, encoding="utf-8")
+    if extra.get("words", 0) > CARD_WORDS:
+        print(f"report: the card's own text has {extra['words']} words; aim for about 60, "
+              f"the drawn context apart", file=sys.stderr)
+    emit({"page": str(out), **extra}, args.json)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

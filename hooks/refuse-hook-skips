@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""PreToolUse hook: refuses an agent's Bash command that skips the repo's git hooks.
+
+It refuses `--no-verify` on commit, push, merge, pull or am; `-n` on commit; and a `core.hooksPath` set by
+`-c`, `--config-env`, `git config` or the `GIT_CONFIG_*` environment.
+
+Reads the hook's JSON on stdin. Exit 2 with the reason on stderr refuses; exit 0 lets it run, as does
+anything it cannot read (a command the shell cannot parse fails there anyway). Words inside a quoted
+argument, such as a commit message, are not commands. It cannot see a script that runs git for the agent.
+"""
+
+import json
+import re
+import shlex
+import sys
+
+# Which hooks each subcommand runs, and so skips with --no-verify.
+SKIPS = {"commit": "pre-commit and commit-msg", "push": "pre-push", "merge": "pre-merge-commit and commit-msg",
+         "pull": "pre-merge-commit and commit-msg", "am": "applypatch-msg and pre-applypatch"}
+# git's own options before the subcommand that take the next word.
+GLOBAL_WITH_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
+# commit's options that take the next word, so a message like "-n" is not a flag.
+COMMIT_WITH_ARG = {"-m", "-F", "-c", "-C", "-t", "--message", "--file", "--author", "--date", "--template",
+                   "--reuse-message", "--reedit-message", "--fixup", "--squash", "--trailer", "--cleanup",
+                   "--pathspec-from-file"}
+COMMIT_SHORT_WITH_ARG = set("mFcCt")  # in a cluster such as -nm, the rest is the argument
+SEPARATORS = {"&&", "||", ";", "|", "&", "(", ")", ";;", "|&"}
+ENV_HOOKS_PATH = re.compile(r"GIT_CONFIG_(KEY_\d+=core\.hookspath\Z|PARAMETERS=.*core\.hookspath)", re.I)
+HOOKS_PATH = re.compile(r"core\.hookspath(=|\Z)", re.I)
+HOW = ("Run the same command without --no-verify, -n or the hooks setting. If a hook refuses, fix what it says; "
+       "if the hook itself is broken, tell the user.")
+
+
+def words(command):
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    return list(lexer)
+
+
+def segments(tokens):
+    """The simple commands between `&&`, `;`, `|`… (a newline is whitespace to shlex: see is_git)."""
+    out, current = [], []
+    for t in tokens:
+        if t in SEPARATORS:
+            out.append(current)
+            current = []
+        else:
+            current.append(t)
+    return out + [current]
+
+
+def is_git(word):
+    return word == "git" or word.endswith("/git")
+
+
+def commit_skips(args):
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            return False
+        if a == "--no-verify":
+            return True
+        if a in COMMIT_WITH_ARG:
+            i += 2
+            continue
+        if a.startswith("-") and not a.startswith("--") and len(a) > 1:
+            for ch in a[1:]:
+                if ch == "n":
+                    return True
+                if ch in COMMIT_SHORT_WITH_ARG or ch in "uS":
+                    break
+        i += 1
+    return False
+
+
+def problems_of_git(args):
+    """args: the words after `git`."""
+    reasons, i = [], 0
+    while i < len(args) and args[i].startswith("-"):
+        a = args[i]
+        if a == "-c" and i + 1 < len(args) and HOOKS_PATH.match(args[i + 1]):
+            reasons.append(f"`-c {args[i + 1]}` points core.hooksPath away from the hooks")
+        if a.startswith("--config-env") and HOOKS_PATH.match(a.split("=", 1)[-1] if "=" in a else
+                                                               (args[i + 1] if i + 1 < len(args) else "")):
+            reasons.append("`--config-env` sets core.hooksPath")
+        i += 2 if a in GLOBAL_WITH_ARG else 1
+    if i >= len(args):
+        return reasons
+    sub, rest = args[i], args[i + 1:]
+    if sub == "config":
+        values = [r for r in rest if not r.startswith("-")]
+        reading = any(r in ("--get", "--get-all", "--list", "-l", "--get-regexp") for r in rest)
+        if values and HOOKS_PATH.match(values[0]) and len(values) > 1 and not reading:
+            reasons.append("`git config core.hooksPath …` points the hooks elsewhere")
+    elif sub == "commit" and commit_skips(rest):
+        reasons.append(f"`git commit` with --no-verify or -n skips {SKIPS['commit']}")
+    elif sub in SKIPS:
+        flags = rest[:rest.index("--")] if "--" in rest else rest
+        if "--no-verify" in flags:
+            reasons.append(f"`git {sub} --no-verify` skips {SKIPS[sub]}")
+    return reasons
+
+
+def nested(tokens):
+    """The command strings a shell runs inside this one: `bash -c '…'`, `eval '…'`."""
+    out = []
+    for n, t in enumerate(tokens):
+        name = t.rsplit("/", 1)[-1]
+        if name in ("bash", "sh", "zsh", "dash"):
+            for m in range(n + 1, len(tokens) - 1):
+                if tokens[m].startswith("-") and "c" in tokens[m][1:]:
+                    out.append(tokens[m + 1])
+                    break
+                if not tokens[m].startswith("-"):
+                    break
+        elif name == "eval" and n + 1 < len(tokens):
+            out.append(" ".join(tokens[n + 1:]))
+    return out
+
+
+def problems(command, depth=0):
+    tokens = words(command)
+    reasons = []
+    for segment in segments(tokens):
+        for n, w in enumerate(segment):
+            if ENV_HOOKS_PATH.match(w):
+                reasons.append("the `GIT_CONFIG_*` environment sets core.hooksPath")
+            if is_git(w):
+                reasons += problems_of_git(segment[n + 1:])
+    if depth < 3:
+        for inner in nested(tokens):
+            try:
+                reasons += problems(inner, depth + 1)
+            except ValueError:
+                pass
+    return reasons
+
+
+def main():
+    try:
+        event = json.loads(sys.stdin.read() or "{}")
+        command = event.get("tool_input", {}).get("command", "") if event.get("tool_name") == "Bash" else ""
+        found = problems(command) if command else []
+    except (ValueError, AttributeError):
+        return 0
+    if not found:
+        return 0
+    print("refused: this command skips the repo's git hooks.\n"
+          + "\n".join(f"- {r}" for r in found) + "\n" + HOW, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

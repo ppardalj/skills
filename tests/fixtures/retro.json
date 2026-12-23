@@ -1,0 +1,29 @@
+{
+  "eyebrow": "Retrospectiva · sesión de hoy en la tienda de discos",
+  "title": "Cinco mejoras para la próxima vez",
+  "lead": "De más a menos grave.",
+  "items": [
+    {"title": "Un pedido podía cobrarse dos veces", "kind": "architecture",
+     "happened": "Dos botones cobraban.", "remedy": "Un solo sitio cobra.", "where": "src/checkout"},
+    {"title": "Un precio salió sin impuestos", "kind": "guardrail",
+     "happened": "Nadie lo vio.", "remedy": "Un test por país.",
+     "why_not_stronger": "Arquitectura: el impuesto cambia por país.", "where": "tests/prices"},
+    {"title": "Las capturas se subieron a mano", "kind": "tooling",
+     "happened": "Cinco comandos cada una.", "remedy": "Un script.",
+     "why_not_stronger": "Es coste, no un error.", "where": "scripts/"},
+    {"title": "Cada consulta se escribió de cero", "kind": "tooling",
+     "happened": "Veinte veces.", "remedy": "Otro script.",
+     "why_not_stronger": "Es coste, no un error.", "where": "scripts/"},
+    {"title": "El agente no encontró la guía", "kind": "steering",
+     "happened": "La buscó diez minutos.", "remedy": "Un enlace en AGENTS.md.",
+     "why_not_stronger": "No hay código que cambiar.", "where": "AGENTS.md"}
+  ],
+  "decision": {
+    "question": "¿qué pongo en marcha?",
+    "options": [
+      {"key": "A", "title": "Todo", "recommended": true, "means": "Empiezo hoy."},
+      {"key": "B", "title": "Nada", "means": "Seguimos igual."}
+    ],
+    "if_no_answer": "la B."
+  }
+}
