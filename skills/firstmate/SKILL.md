@@ -113,14 +113,17 @@ place where it runs**: the test environment in `staging`, production in the othe
 Then the ticket, by its record:
 
 - *Every criterion seen, or covered by the test the record names because it cannot be seen there*: it is
-  proven. In production, close it. In the test environment, it is ready for the user to publish.
+  proven. In production, close it. In the test environment, it is ready for the user to publish. The board
+  names each criterion that only a test vouches for.
 - *One fails*: back to its agent for a new PR. If what is running is now worse than before, undo it first, as
   below.
 - *One neither seen nor covered*: it stays open, and what to do is the user's.
+- *The agent could not tell which version is running*: nothing is proven, whatever the tests cover. Find out
+  first.
 
 **When the user publishes** what was proven in the test environment, make the project's own check in
-production, and close each ticket it carried, naming the version. The card that asks them to publish says
-which criteria nobody saw. A release still to come when the session ends goes in "Next session", with its
+production, and close each proven ticket it carried, naming the version; the others stay as they are. The card
+that asks them to publish names the criteria that failed and those nobody saw. A release still to come when the session ends goes in "Next session", with its
 tickets.
 
 **Something broke**: go back first, as the project says, and look for the cause after. The revert is a PR
