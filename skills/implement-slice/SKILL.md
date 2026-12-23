@@ -51,7 +51,8 @@ as the user left them.
 Commits: small and self-contained, one kind each (feat / fix / refactor). Tests go in the commit
 with the code they test; refactor commits leave tests unchanged. Every commit builds and passes
 its tests, so a changed public port moves all its consumers in the same commit. Docs the change
-makes stale are updated in the same commit. For a plan slice, once done, mark it done in the
+makes stale are updated in the same commit, and so is the changelog, where the repo keeps one, for a
+change its users will notice. For a plan slice, once done, mark it done in the
 plan's status line, in a `docs` commit; a plan with no status line keeps its state in the tracker,
 so leave the doc as it is.
 
