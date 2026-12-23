@@ -37,7 +37,7 @@ Never two agents in the cart.
 | `waits` | Paths from the root, separated by commas, without quotes: `src/pay/`, `*.tf`, `packages/*/billing/`. A PR that touches one waits for the user in every stage. A name without a folder counts at any depth, a folder covers all it holds, and `firstmate project` warns of one that matches nothing |
 | `agents` | How many work at once, reviewers counted. Default: 3 |
 | `merge` | `merge`, `squash` or `rebase`. Default: the repo's |
-| `wait-labels` | Labels, separated by commas. A PR with one of them waits for the user: for a repo whose reviewer or CI already marks what is delicate |
+| `wait-labels` | Labels, separated by commas. A PR with one of them waits for the user: for a repo whose reviewer or CI already marks what is delicate, again on each new commit. A label the repo does not have stops every merge |
 | `need-labels` | A PR without any of these waits for the user: so one that nobody has marked yet does not slip by |
 | `lead` | `owner/name` of the repo that leads, in a project of several (below) |
 | `checks` | `none`, only for a project without CI. Without it, a PR on which no check has passed waits for the user |

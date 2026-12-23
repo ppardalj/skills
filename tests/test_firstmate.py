@@ -32,6 +32,8 @@ elif "/files" in a:
     assert "--paginate" in sys.argv
     files = [{"filename": f} if isinstance(f, str) else {"filename": f[1], "previous_filename": f[0]} for f in gh["files"]]
     print(subprocess.run(["jq", "-r", sys.argv[-1]], input=json.dumps(files), capture_output=True, text=True, check=True).stdout, end="")
+elif a.startswith("label list"):
+    print("\\n".join(["risk:high", "risk:low", "ask"]))
 elif a.startswith("repo view"):
     print("SQUASH")
 elif "/contents/.firstmate.md?ref=" in a:
@@ -140,7 +142,8 @@ class ProjectTest(Case):
                       "stage: live\nagents: 0", "stage: live\nmerge: yolo", "until: 2030-01-01",
                       "stage: live\nchecks: some", 'stage: live\nwaits: "src/pay/"', "stage: live\nwaits: [a/, b/]",
                       "stage: live\nwaits: /src/pay/", "stage: live\nwaits: ./src/pay/", "stage: live\nwaits: a/, , b/",
-                      "stage: live\nlead: shop", "stage: live\nneed-labels: a,", "stage: internal\nuntil: 2030-01-01"):
+                      "stage: live\nlead: shop", "stage: live\nneed-labels: a,", 'stage: live\nwait-labels: "ask"',
+                      "stage: live\nwait-labels: [ask, risk:high]", "stage: live\nlead: acme/office.git", "stage: internal\nuntil: 2030-01-01"):
             with self.subTest(front):
                 self.write(front)
                 self.assertIn("error: .firstmate.md", self.fm("project", code=2))
@@ -223,6 +226,14 @@ class MergeTest(Case):
         self.gh["pr"]["labels"] = [{"name": "risk:low"}]
         self.fm("merge", "7", "--reviewed", HEAD)
 
+    def test_a_label_is_known_however_it_is_written_or_nothing_merges(self):
+        self.write("stage: internal\nwait-labels: Risk:High")
+        self.gh["pr"]["labels"] = [{"name": "risk:high"}]
+        self.refused("its label makes it wait for the user: risk:high")
+        self.write("stage: internal\nwait-labels: risk:hihg")
+        self.refused("a label the repo does not have: risk:hihg")
+        self.assertIn("warning: the repo has no label risk:hihg", self.fm("project"))
+
     def test_the_rules_change_alone_and_only_into_valid_ones(self):
         self.gh["files"] = ["a.py", ".firstmate.md"]
         self.refused("in a PR of its own", "--approved", "sí")
@@ -304,6 +315,26 @@ class LogTest(Case):
         self.git("update-ref", "-d", "refs/remotes/origin/main")
         self.git("symbolic-ref", "-d", "refs/remotes/origin/HEAD")
         self.assertIn("Mail buyers", self.fm("list"))
+
+    def test_what_was_open_before_the_lead_goes_on_there(self):
+        self.fm("log", "one")
+        self.fm("ask", "-", stdin=json.dumps(DecisionsTest.ENTRY))
+        self.write("stage: live\nlead: Acme/Office")
+        self.fm("project")
+        (self.state / "acme-office").mkdir()
+        (self.state / "acme-office/decisions.jsonl").write_text(json.dumps(
+            {"op": "ask", "id": "D1", "at": "2020-01-01T10:00", "entry": {**DecisionsTest.ENTRY, "question": "Older?"}}) + "\n")
+        for _ in range(2):
+            self.assertEqual(["D1", "D2"], [r.split("\t")[0] for r in self.fm("list").splitlines()])
+        self.assertIn("goes on in acme-office", next(self.state.glob("acme-shop/sessions/*.md")).read_text())
+        self.fm("close", "D2", "--answered", "sí")
+        self.assertEqual(["Older?"], [r.split("\t")[-1] for r in self.fm("list", "--all").splitlines()])
+
+    def test_only_the_front_matter_names_the_lead(self):
+        self.write("stage: live", "lead: acme/other")
+        self.fm("project")
+        self.fm("log", "one")
+        self.assertEqual(["acme-shop"], [p.name for p in self.state.iterdir()])
 
     def test_what_is_written_in_the_other_sections_stays(self):
         self.fm("log", "one")

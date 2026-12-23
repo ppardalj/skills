@@ -11,9 +11,10 @@ title settles nothing.
 | `ready` | An agent can build and prove it with nobody's help, refining it first if needed |
 | `user` | It needs a decision, an access or a text only the user can give, and something is lost today without it. Say what |
 | `blocked` | It waits on another open ticket or on someone outside. Name which |
-| `done` | Later work already did it. Evidence: the commit, `file:line`, or what the running product shows |
+| `merged` | The change is in, and nobody has proven it where it is meant to run, or it waits to be published or deployed. Say what is missing |
+| `done` | It works where it is meant to run. Evidence: the record of the proof, or what the running product shows; for a document or a tool, the commit and `file:line` |
 | `superseded` | Its premise no longer holds, or a later decision replaced it. Evidence: what replaced it |
-| `duplicate` | Another ticket, open or closed, covers it. Name which |
+| `duplicate` | Another ticket covers it: open, or closed because it was done. Name it. The one that stays is the most complete, or the oldest when equal |
 | `not worth it` | True, but nothing is lost without it. Say what would make it worth it |
 
 - **Evidence comes from the code on the branch PRs go into, the docs or the tracker**, not from the ticket.

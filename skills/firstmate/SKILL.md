@@ -17,7 +17,7 @@ Run it from the project's checkout.
 
 | | Who decides |
 |---|---|
-| Launching, resuming and stopping agents; a ticket's state, with evidence, closing the done, superseded and duplicate ones included; undoing a merge of yours that broke something | You |
+| Launching, resuming and stopping agents; a ticket's state, with evidence, closing the done, superseded and duplicate ones included; undoing a merge of yours that broke something or got stuck unproven | You |
 | Merging and publishing | The project's stage: `firstmate project` says it |
 | Money, permissions, real people's data, what cannot be undone, dropping a ticket, a product question whose answer changes what gets built | The user, in every stage |
 
@@ -30,14 +30,14 @@ Run it from the project's checkout.
 
 ## 1. Settle the session
 
-1. **The mandate**: what to take, until when, whether they can be asked. Put it in the log:
+1. **The project**: `firstmate project`, in each repo you will touch: every repo has its own file. With no
+   `.firstmate.md`, and the user there, write it with them as [PROJECT.md](PROJECT.md) says, before any
+   other question: it decides what you can do without them. With the user away, everything waits for them. A
+   stage that ends during the session: ask to renew it before they go.
+2. **The mandate**: what to take, until when, whether they can be asked. Put it in the log:
    `firstmate log "<text>"` starts it and prints its path. The log is your memory when the context is
    compacted: write each event as it happens, and edit its other sections in place.
-2. **The last session**: its "Next session", and `firstmate list` with the decisions still open.
-3. **The project**: `firstmate project`, in each repo you will touch: every repo has its own file. With no `.firstmate.md`, and the user there, write it with them
-   as [PROJECT.md](PROJECT.md) says, before any other question: it decides what you can do without them.
-   With the user away, everything waits for them. A stage that ends
-   during the session: ask to renew it before they go.
+3. **The last session**: its "Next session", and `firstmate list` with the decisions still open.
 4. **The tracker**: how this repo tracks work, as the `ppardalj:write-issue` skill's `issue-tracking.md`
    settles it.
 5. **Before they leave**: the machine will not sleep, and no agent will stop at a permission prompt.
@@ -56,7 +56,9 @@ brief, a scope and a file to write. An earlier sweep does not stand in for this 
 changed the answers.
 
 Then clean up with its evidence, a comment on each: close what is `done`, `superseded` or `duplicate`, and
-correct what the tracker gets wrong. `not worth it` is the user's: one decision with the whole list.
+correct what the tracker gets wrong. A `merged` one goes to step 5, whoever merged it, and stays open until
+then. Before closing a duplicate, see that the one that stays is open, or truly done, and copy to it what only
+the other said. `not worth it` is the user's: one decision with the whole list.
 
 Done when the classes add up to the count of tickets in scope, and the queue of `ready` ones is in the log, in
 order, with those that share code marked.
@@ -91,7 +93,7 @@ Done when the launch is in the log, with the agents now running.
     even when the ticket asks for it. Only their own words in this conversation about that very point
     settle it, and the log quotes them.
 - **What it settled alone** (`DECIDED`): judge each one in the log's Calibration. One that was the user's goes
-  on their list before the merge.
+  on their list, and the PR waits for the answer.
 - **PARKED**: its question goes on the list (`firstmate ask`), and the ticket says whom it waits on, for
   what and since when. The slot is free.
 - **DONE_ALREADY**: check the evidence, then close the ticket with it.
@@ -136,9 +138,10 @@ production, and close each proven ticket it carried, naming the version; the oth
 that asks them to publish names the criteria that failed and those nobody saw. A release still to come when
 the session ends goes in "Next session", with its tickets.
 
-**Stuck in the test environment**: a change still unproven three working days after its merge (or what
-`.firstmate.md` says), with later ones behind it, holds back every release. Take it out with a revert PR, and
-its ticket goes back to its agent with the reason.
+**Stuck in the test environment**: a change you merged, still unproven three working days later (or what
+`.firstmate.md` says) and with later ones behind it, holds back every release. Take it out with a revert PR, and
+its ticket goes back to its agent with the reason. One that waits for the user's answer, or that someone else
+merged, is theirs: put on their list what it holds back.
 
 **Something broke**: go back first, as the project says, and look for the cause after. The revert is a PR
 like any other, ahead of everything: its reviewer only checks that the diff is the exact inverse, and

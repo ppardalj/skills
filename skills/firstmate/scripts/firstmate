@@ -28,7 +28,8 @@ optionally key (text), urgent (true), options ([text]) and figures ([{value, lab
 only measured ones). list prints the open ones, the next first.
 
 State lives in ~/.local/state/firstmate/<project>/ ($FIRSTMATE_DIR moves the folder), outside any repo. A
-repo whose .firstmate.md names a `lead` writes in the lead's, so several repos share one log and one list.
+repo whose .firstmate.md names a `lead` writes in the lead's, so several repos share one log and one list; what
+it had open before goes there too. Run `project` first: the others read the file as it was last fetched.
 Exit 0 done, 1 not allowed or not possible, 2 the call, the file or the entry is wrong. Needs git and
 gh. Python 3.9 or later, standard library only.
 """
@@ -121,12 +122,12 @@ def parse(text):
         raise Stop(f"{FILE}: merge must be one of {', '.join(METHODS)}")
     if conf.get("checks", "none") != "none":
         raise Stop(f"{FILE}: checks takes only `none`, for a project without CI")
-    if not re.fullmatch(r"[\w.-]+/[\w.-]+", conf.get("lead", "o/r")):
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", conf.get("lead", "o/r")) or conf.get("lead", "").endswith(".git"):
         raise Stop(f"{FILE}: lead is the repo that leads, as owner/name")
     for key in ("waits", "wait-labels", "need-labels"):
         conf[key] = [w.strip() for w in conf[key].split(",")] if key in conf else []
-        if not all(conf[key]):
-            raise Stop(f"{FILE}: `{key}` has an empty entry")
+        if not all(conf[key]) or any(re.search(r"[\"'\[\]]", entry) for entry in conf[key]):
+            raise Stop(f"{FILE}: `{key}` is a list separated by commas, without quotes, brackets or empty entries")
     for w in conf["waits"]:
         if not re.fullmatch(r"[^\"'\[\]{}!\\]+", w) or w.startswith(("/", "./")) or ".." in w.split("/"):
             raise Stop(f"{FILE}: `waits` does not understand {w!r}", "paths from the root, like src/pay/ or *.tf, "
@@ -144,7 +145,9 @@ def project(today, repair=False):
     # By its full name, since a tag may share it, and by its commit, since FETCH_HEAD is anybody's.
     default, at = head[1], head[2]
     run("git", "fetch", "-q", "origin", f"refs/heads/{default}")
-    out = {"stage": "live", "why": "", "branch": default, "default": default, "waits": [], "idle": [], "wait-labels": [], "need-labels": [], "lead": None,
+    run("git", "remote", "set-head", "origin", default, check=False)
+    out = {"stage": "live", "why": "", "branch": default, "default": default, "waits": [], "idle": [], "wait-labels": [], "need-labels": [], "no-such-labels": [],
+           "lead": None,
            "agents": AGENTS, "merge": None, "checks": None, "notes": ""}
     if not run("git", "ls-tree", "--name-only", "--full-tree", at, FILE):
         out["why"] = f"{default} has no {FILE}, so everything waits for the user; PROJECT.md says how to write it"
@@ -159,6 +162,9 @@ def project(today, repair=False):
                    merge=conf.get("merge"), checks=conf.get("checks"), lead=conf.get("lead"),
                    **{k: conf[k] for k in ("waits", "wait-labels", "need-labels")})
         tracked = run("git", "ls-tree", "-r", "-z", "--name-only", "--full-tree", at).split("\0")
+        if named := out["wait-labels"] + out["need-labels"]:
+            real = {n.casefold() for n in run("gh", "label", "list", "--limit", "1000", "--json", "name", "--jq", ".[].name").splitlines()}
+            out["no-such-labels"] = [n for n in named if n.casefold() not in real]
         out["idle"] = [w for w in out["waits"] if not any(touches(f, [w]) for f in tracked)]
         if conf["stage"] == "no-users":
             left = (conf["until"] - today).days
@@ -184,6 +190,8 @@ def cmd_project(args):
         print(f"waits with a label: {', '.join(p['wait-labels'])}")
     if p["need-labels"]:
         print(f"waits without one of: {', '.join(p['need-labels'])}")
+    if p["no-such-labels"]:
+        print(f"warning: the repo has no label {', '.join(p['no-such-labels'])}: every PR waits until the file or the repo is mended")
     print(f"agents at once: {p['agents']}")
     if p["lead"]:
         print(f"led by {p['lead']}: one log and one list of decisions")
@@ -245,10 +253,12 @@ def refusals(p, pr, files, reviewed, approved):
     if pr["isCrossRepository"]:
         no.append("it comes from a fork, so it waits for the user")
     labels = [label["name"] for label in pr["labels"]]
-    marked = [label for label in labels if label in p["wait-labels"]]
+    if p["no-such-labels"]:
+        no.append(f"{FILE} counts on a label the repo does not have: {', '.join(p['no-such-labels'])}")
+    marked = [label for label in labels if label.casefold() in map(str.casefold, p["wait-labels"])]
     if marked:
         no.append("its label makes it wait for the user: " + ", ".join(marked))
-    if p["need-labels"] and not set(labels) & set(p["need-labels"]):
+    if p["need-labels"] and not {n.casefold() for n in labels} & {n.casefold() for n in p["need-labels"]}:
         no.append(f"it has none of the labels it needs: {', '.join(p['need-labels'])}")
     held = [f for f in files if touches(f, [FILE, *p["waits"]])]
     if held:
@@ -304,15 +314,41 @@ def home():
     url = run("git", "remote", "get-url", "origin", check=False).stdout.strip()
     if url and run("git", "rev-parse", "-q", "--verify", "origin/HEAD", check=False).returncode:
         run("git", "remote", "set-head", "origin", "--auto", check=False)
-    # As last fetched: a line of the log is not worth a trip to the remote.
-    lead = re.search(r"^lead:\s*([\w.-]+/[\w.-]+)\s*(?:#.*)?$", run("git", "show", f"origin/HEAD:{FILE}", check=False).stdout, re.M)
-    if lead:
-        name = lead[1].replace("/", "-")
-    elif url:
+    if url:
         name = "-".join(re.split(r"[/:\\]", re.sub(r"\.git$", "", url.rstrip("/")))[-2:])
     else:
         name = Path(run("git", "rev-parse", "--path-format=absolute", "--git-common-dir")).parent.name
-    return base() / re.sub(r"[^\w.-]", "_", name)
+    own = base() / re.sub(r"[^\w.-]", "_", name).lower()
+    # As last fetched by `project`: a line of the log is not worth a trip to the remote.
+    lead = None
+    with contextlib.suppress(Stop):
+        lead = parse(run("git", "show", f"origin/HEAD:{FILE}", check=False).stdout)[0].get("lead")
+    if not lead:
+        return own
+    folder = base() / lead.replace("/", "-").lower()
+    if folder != own and own.exists():
+        hand_over(own, folder)
+    return folder
+
+
+def hand_over(own, lead):
+    """What a repo had open before it had a lead goes on in the lead's folder."""
+    with locked(lead), locked(own):
+        for d in [d for d in decisions(own).values() if not d["closed"]]:
+            new, now = f"D{len(decisions(lead)) + 1}", datetime.now().isoformat(timespec="minutes")
+            entry = {k: v for k, v in d.items() if k not in ("id", "since", "closed")}
+            append(lead, {"op": "ask", "id": new, "at": d["since"], "entry": entry})
+            append(own, {"op": "close", "id": d["id"], "outcome": "dropped", "words": f"goes on as {new} in {lead.name}", "at": now})
+            print(f"note: {d['id']} of {own.name} is now {new} of {lead.name}", file=sys.stderr)
+        last = max((own / "sessions").glob("*.md"), default=None)
+        if last and not closed(last.read_text(encoding="utf-8")):
+            with open(last, "a", encoding="utf-8") as f:
+                f.write(f"- {datetime.now():%Y-%m-%d %H:%M} CLOSED: goes on in {lead.name}\n")
+            print(f"note: the open log of {own.name} ends here: {last}", file=sys.stderr)
+
+
+def closed(log):
+    return re.search(r"^- \S+ \S+ CLOSED: .*\Z", log.rstrip("\n"), re.M)
 
 
 def one_line(text, what):
@@ -328,7 +364,7 @@ def add_line(text, close=False):
     with locked(folder.parent):
         last = max(folder.glob("*.md"), default=None)
         body = last.read_text(encoding="utf-8") if last else ""
-        if not last or re.search(r"^- \S+ \S+ CLOSED: .*\Z", body.rstrip("\n"), re.M):
+        if not last or closed(body):
             last = folder / f"{now:%Y-%m-%d-%H%M%S}.md"
             body = SKELETON.format(day=f"{now:%Y-%m-%d}")
         line = f"- {now:%Y-%m-%d %H:%M} {'CLOSED: ' if close else ''}{text}"
