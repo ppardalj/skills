@@ -341,6 +341,11 @@ class LogTest(Case):
         self.assertEqual(1, old.read_text().count("CLOSED: "))
         self.fm("log", "two")
         self.assertNotIn(str(old), self.err)
+        later = old.with_name("2099-01-01-000000.md")
+        later.write_text("## Log\n- 2099-01-01 10:00 written while the lead was not known\n")
+        self.fm("log", "three")
+        self.assertIn(str(later), self.err)
+        self.assertIn("CLOSED: ", later.read_text())
 
     def test_a_folder_with_capitals_goes_on(self):
         self.fm("ask", "-", stdin=json.dumps(DecisionsTest.ENTRY))
@@ -348,6 +353,11 @@ class LogTest(Case):
         self.git("remote", "set-url", "origin", "git@github.com:Acme/Shop.git")
         self.assertIn("Mail buyers", self.fm("list"))
         self.assertEqual(["acme-shop"], [p.name for p in self.state.iterdir()])
+        self.git("remote", "set-url", "origin", str(self.tmp / "acme/shop.git"))
+        self.write("stage: live\nlead: Acme/Office")
+        self.fm("project")
+        (self.state / "acme-shop").rename(self.state / "Acme-Office")
+        self.assertIn("Mail buyers", self.fm("list"))
 
     def test_only_the_front_matter_names_the_lead(self):
         self.write("stage: live", "lead: acme/other")

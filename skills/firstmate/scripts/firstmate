@@ -309,6 +309,15 @@ def base():
     return Path(os.environ.get("FIRSTMATE_DIR") or Path.home() / ".local/state/firstmate")
 
 
+def state(name):
+    """Until 0.15.0 the folder kept the capitals of the name."""
+    old, new = base() / name, base() / name.lower()
+    if old != new and old.exists() and not new.exists():
+        with contextlib.suppress(FileNotFoundError):  # another agent has just done it
+            old.rename(new)
+    return new
+
+
 def home():
     """The folder of this project, the same from any of its worktrees and in every repo its lead leads."""
     url = run("git", "remote", "get-url", "origin", check=False).stdout.strip()
@@ -318,18 +327,14 @@ def home():
         name = "-".join(re.split(r"[/:\\]", re.sub(r"\.git$", "", url.rstrip("/")))[-2:])
     else:
         name = Path(run("git", "rev-parse", "--path-format=absolute", "--git-common-dir")).parent.name
-    name = re.sub(r"[^\w.-]", "_", name)
-    own, before = base() / name.lower(), base() / name
-    # Until 0.15.0 the folder kept the capitals of the name.
-    if before != own and before.exists() and not own.exists():
-        before.rename(own)
+    own = state(re.sub(r"[^\w.-]", "_", name))
     # As last fetched by `project`: a line of the log is not worth a trip to the remote.
     lead = None
     with contextlib.suppress(Stop):
         lead = parse(run("git", "show", f"origin/HEAD:{FILE}", check=False).stdout)[0].get("lead")
     if not lead:
         return own
-    folder = base() / lead.replace("/", "-").lower()
+    folder = state(lead.replace("/", "-"))
     if folder != own and own.exists():
         hand_over(own, folder)
     return folder
@@ -345,12 +350,13 @@ def hand_over(own, lead):
             append(own, {"op": "close", "id": d["id"], "outcome": "dropped", "words": f"goes on as {new} in {lead.name}", "at": now})
             print(f"note: {d['id']} of {own.name} is now {new} of {lead.name}", file=sys.stderr)
         last = max((own / "sessions").glob("*.md"), default=None)
-        if last and not (own / "handed-over").exists():
+        told = own / "handed-over"
+        if last and not (told.exists() and told.read_text(encoding="utf-8") == last.name):
             if not closed(last.read_text(encoding="utf-8")):
                 with open(last, "a", encoding="utf-8") as f:
                     f.write(f"- {datetime.now():%Y-%m-%d %H:%M} CLOSED: goes on in {lead.name}\n")
             print(f"note: read the last log of {own.name}, its \"Next session\" included: {last}", file=sys.stderr)
-            (own / "handed-over").touch()
+            told.write_text(last.name, encoding="utf-8")
 
 
 def closed(log):
