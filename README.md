@@ -20,6 +20,9 @@ project's choice, in a `.firstmate.md` at its root: [the format](skills/firstmat
 `hooks/` holds the plugin's hooks. `refuse-hook-skips` acts in every session with the plugin enabled:
 it refuses an agent's command that skips a repo's git hooks (`--no-verify` and the like).
 
+Skills adapted from someone else's carry an `ATTRIBUTIONS.md` with the source and what changed; the
+licences are in `licenses/`.
+
 ## Install (once per machine)
 
 ```bash

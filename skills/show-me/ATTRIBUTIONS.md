@@ -5,4 +5,4 @@ path [`plugins/show-me/skills/show-me/`](https://github.com/humanlayer/skills/tr
 at commit `bba9d13`.
 
 Copyright (c) 2026 HumanLayer. Licensed under the
-[MIT License](https://github.com/humanlayer/skills/blob/main/LICENSE).
+[MIT License](../../licenses/humanlayer-skills.txt).
