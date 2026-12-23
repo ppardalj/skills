@@ -14,11 +14,12 @@ project reads .firstmate.md from the remote's default branch, never from the wor
 was merged counts (its format: PROJECT.md of the firstmate skill). No file means the stage `live`.
 
 merge merges one PR, or says why not and changes nothing. Always: open, not a draft, its head is the
-reviewed commit, no conflict, no check red or running, and one that passed (unless the project says
-`checks: none`). And, unless the user approved this PR (--approved): the stage lets the firstmate merge,
+reviewed commit, no conflict, no check red or running. And, unless the user approved this PR (--approved): some check
+passed (or the project says `checks: none`), the stage lets the firstmate merge,
 it goes into the project's branch, it comes from no fork, and it touches neither .firstmate.md nor a path
-in `waits`. The default branch is also open to it with --approved, or when the stage publishes. A change
-of .firstmate.md goes in a PR of its own, and only when the new file is valid. No branch is deleted: that
+in `waits`. The default branch is also open to it with --approved, or to the release of the project's
+branch when the stage publishes. A change of .firstmate.md goes in a PR of its own, into the default
+branch, and only when the new file is valid. No branch is deleted: that
 is the repo's own setting.
 
 log appends a line with the clock's time to the open session's log, and starts one when none is open;
@@ -206,7 +207,8 @@ def refusals(p, pr, files, reviewed, approved):
         no.append("it is a draft" if pr["isDraft"] else f"it is {pr['state'].lower()}")
     if len(reviewed) < 7 or not pr["headRefOid"].startswith(reviewed):
         no.append(f"its head is {pr['headRefOid'][:8]}, not the reviewed {reviewed[:8]}: review it again")
-    if pr["baseRefName"] not in ([p["branch"], p["default"]] if approved or p["may_publish"] else [p["branch"]]):
+    release = p["may_publish"] and pr["headRefName"] == p["branch"]
+    if pr["baseRefName"] not in ([p["branch"], p["default"]] if approved or release else [p["branch"]]):
         no.append(f"it goes into {pr['baseRefName']}, not {p['branch']}")
     if pr["mergeable"] != "MERGEABLE":
         no.append("it has conflicts" if pr["mergeable"] == "CONFLICTING" else "GitHub has not said yet whether it merges")
@@ -215,6 +217,8 @@ def refusals(p, pr, files, reviewed, approved):
         no.append(red)
     if FILE in files and set(files) != {FILE}:
         no.append(f"it changes {FILE} along with other files: that goes in a PR of its own")
+    if FILE in files and pr["baseRefName"] != p["default"]:
+        no.append(f"{FILE} counts only in {p['default']}: open its PR into it")
     if approved:
         return no
     if not p["may_merge"]:
@@ -231,7 +235,7 @@ def cmd_merge(args):
     if args.approved is not None and not args.approved.strip():
         raise Stop("--approved needs the user's words about this PR")
     p = project(date.today(), repair=bool(args.approved))
-    wanted = "number,url,title,state,isDraft,baseRefName,headRefOid,mergeable,isCrossRepository,statusCheckRollup,changedFiles"
+    wanted = "number,url,title,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,isCrossRepository,statusCheckRollup,changedFiles"
     pr = json.loads(run("gh", "pr", "view", args.pr, "--json", wanted))
     number = str(pr["number"])
     names = [json.loads(line) for line in run("gh", "api", f"repos/{{owner}}/{{repo}}/pulls/{number}/files", "--paginate",
@@ -260,7 +264,8 @@ def cmd_merge(args):
     if run("gh", "pr", "view", number, "--json", "state", "--jq", ".state") != "MERGED":
         raise Stop(f"#{number} is not merged yet: GitHub may have queued it", f"gh pr view {number}", 1)
     who = f"approved by the user: {args.approved.strip()!r}" if args.approved else f"alone, stage {p['stage']}"
-    print(add_line(" ".join(f"merged {pr['url']} into {pr['baseRefName']} at {pr['headRefOid'][:8]}, {who}".split())))
+    ran = "" if any((c.get("conclusion") or c.get("state")) == "SUCCESS" for c in pr["statusCheckRollup"] or []) else ", no check ran"
+    print(add_line(" ".join(f"merged {pr['url']} into {pr['baseRefName']} at {pr['headRefOid'][:8]}, {who}{ran}".split())))
 
 
 # --- the session log -----------------------------------------------------------------------------

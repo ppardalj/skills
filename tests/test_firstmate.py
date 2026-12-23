@@ -65,7 +65,7 @@ class Case(unittest.TestCase):
         self.git("push", "-q", "origin", "HEAD:main")
         self.gh = {"rules": "---\nstage: live\n---", "files": ["src/cart.py"], "queued": False, "pr": {
             "number": 7, "url": "https://github.com/acme/shop/pull/7", "title": "x", "state": "OPEN", "isDraft": False,
-            "baseRefName": "main", "headRefOid": HEAD, "mergeable": "MERGEABLE",
+            "baseRefName": "main", "headRefName": "feat/x", "headRefOid": HEAD, "mergeable": "MERGEABLE",
             "isCrossRepository": False, "changedFiles": 1, "statusCheckRollup": [{"name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}
 
     def git(self, *args, cwd=None):
@@ -166,6 +166,7 @@ class MergeTest(Case):
         self.assertEqual([f"pr merge 7 --squash --match-head-commit {HEAD}"], self.calls("pr merge"))
         self.assertEqual([], [c for c in self.calls("") if "DELETE" in c or "--delete-branch" in c])
         self.assertIn("alone, stage no-users", out)
+        self.assertNotIn("no check ran", out)
         self.assertIn("merged https://github.com/acme/shop/pull/7", next(self.state.glob("*/sessions/*.md")).read_text())
 
     def test_what_nobody_can_wave_through(self):
@@ -215,6 +216,11 @@ class MergeTest(Case):
         self.gh["files"], self.gh["rules"] = [".firstmate.md"], "---\nstage: party\n---"
         self.refused("its new file is wrong: .firstmate.md: stage must be", "--approved", "sí")
 
+    def test_the_rules_change_only_where_they_are_read(self):
+        self.write("stage: staging\nbranch: dev")
+        self.gh["files"], self.gh["pr"]["baseRefName"] = [".firstmate.md"], "dev"
+        self.refused(".firstmate.md counts only in main", "--approved", "sí")
+
     def test_a_wrong_file_can_be_mended_with_the_users_yes(self):
         self.write("stage: party")
         self.gh["files"] = [".firstmate.md"]
@@ -227,10 +233,12 @@ class MergeTest(Case):
         self.git("push", "-q", "origin", "HEAD:main")
         self.gh["files"], self.gh["pr"]["statusCheckRollup"] = [".firstmate.md"], []
         self.refused("no check has passed")
-        self.fm("merge", "7", "--reviewed", HEAD, "--approved", "sí")
+        self.assertIn("no check ran", self.fm("merge", "7", "--reviewed", HEAD, "--approved", "sí"))
 
     def test_the_release_goes_alone_only_where_it_publishes(self):
         self.write(f"stage: no-users\nuntil: {day(9)}\nbranch: dev")
+        self.refused("it goes into main, not dev")
+        self.gh["pr"]["headRefName"] = "dev"
         self.assertIn("into main", self.fm("merge", "7", "--reviewed", HEAD, "--dry-run"))
 
     def test_a_project_without_ci_says_so(self):
