@@ -18,6 +18,8 @@ with its comments, or the task. Also find, from `CLAUDE.md`, the README or the s
 - `<base>`: `--base`, else the mainline PRs target (the repo's default branch unless the docs or
   recent PRs say otherwise, e.g. `dev`);
 - `<verify>`: the full verification command, and `<verify-docs>`: the docs check (omit if none).
+  A project with a `verify` skill of its own (`.claude/skills/verify/`) says there which check covers
+  each risk; one with a `run` skill, how to bring the app up. Follow them over anything you would guess.
 
 Done when you can state the scope in one sentence, what later slices or out-of-scope work stays
 out, and `<base>`, `<verify>`, `<verify-docs>`.
@@ -53,6 +55,12 @@ makes stale are updated in the same commit. For a plan slice, once done, mark it
 plan's status line, in a `docs` commit; a plan with no status line keeps its state in the tracker,
 so leave the doc as it is.
 
+**A bug is reproduced before its cause is looked for**: follow the reporter's steps, with their data,
+and write down what you saw against what was expected. The red test then fails for that same reason,
+where the bug shows. Fix the cause, not the symptom, and once it is green repeat the original steps: a
+green test alone does not close a bug. When it cannot be reproduced, report what you tried instead of
+fixing a cause you suppose.
+
 TDD: for each feat/fix behaviour, write the test first and see it **red**: a real test run failing
 on its assertion (a compile error is not red). Then make it green.
 
@@ -61,7 +69,8 @@ deviations. When the repo has an ADR skill (`write-adr`) and the work forces a d
 did not take that passes its admission test, write a `proposed` ADR and list it under deviations. An ambiguity that changes behaviour the user cares about is a question for the user
 (or `BLOCKED: REQUIREMENT_AMBIGUITY` to your caller), not a guess.
 
-Done when `<verify>` passes on the final commit. When verify fails for a cause outside the code
+Done when `<verify>` passes on the final commit, and every risk the diff brings has a check that ran:
+the project's `verify` skill may ask for one that the command does not include. When verify fails for a cause outside the code
 (ports, Docker, a concurrent run, memory, disk), confirm it with the command that shows it
 (`docker ps`, `ss -ltnp`, `free -h`, `df -h`), re-run, and report it with that output.
 
@@ -77,6 +86,7 @@ steps and loose ends from the steps above. Done when the PR URL exists.
 - commits: hash and subject;
 - the `<verify>` result;
 - red tests: for each feat/fix commit, the test seen red, or why none could be;
+- for a bug: the original steps, with what happened before the fix and after it;
 - deviations from the plan;
 - breaking changes and release steps (dev DB reset, config to add or remove), or "none";
 - hand-off notes for later slices;
