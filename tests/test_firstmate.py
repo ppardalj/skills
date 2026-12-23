@@ -85,6 +85,7 @@ class Case(unittest.TestCase):
         (self.tmp / "gh.json").write_text(json.dumps(self.gh))
         r = subprocess.run([str(SCRIPT), *args], cwd=self.repo, env=self.env, input=stdin, capture_output=True, text=True)
         self.assertEqual(code, r.returncode, r.stdout + r.stderr)
+        self.err = r.stderr
         return r.stdout
 
     def calls(self, start):
@@ -329,6 +330,24 @@ class LogTest(Case):
         self.assertIn("goes on in acme-office", next(self.state.glob("acme-shop/sessions/*.md")).read_text())
         self.fm("close", "D2", "--answered", "sí")
         self.assertEqual(["Older?"], [r.split("\t")[-1] for r in self.fm("list", "--all").splitlines()])
+
+    def test_a_closed_log_from_before_the_lead_is_named_once(self):
+        self.fm("log", "check the shop on Monday", "--close")
+        self.write("stage: live\nlead: acme/office")
+        self.fm("project")
+        self.fm("log", "one")
+        old = next(self.state.glob("acme-shop/sessions/*.md"))
+        self.assertIn(str(old), self.err)
+        self.assertEqual(1, old.read_text().count("CLOSED: "))
+        self.fm("log", "two")
+        self.assertNotIn(str(old), self.err)
+
+    def test_a_folder_with_capitals_goes_on(self):
+        self.fm("ask", "-", stdin=json.dumps(DecisionsTest.ENTRY))
+        (self.state / "acme-shop").rename(self.state / "Acme-Shop")
+        self.git("remote", "set-url", "origin", "git@github.com:Acme/Shop.git")
+        self.assertIn("Mail buyers", self.fm("list"))
+        self.assertEqual(["acme-shop"], [p.name for p in self.state.iterdir()])
 
     def test_only_the_front_matter_names_the_lead(self):
         self.write("stage: live", "lead: acme/other")
