@@ -5,7 +5,9 @@ firstmate, who launched you, leads several agents: it has your PR reviewed and d
 
 ## Before building
 
-Read the ticket with its comments and links, the repo's `CLAUDE.md`, and `.firstmate.md`. Then check that
+Read the ticket with its comments and links, the repo's `CLAUDE.md`, and `.firstmate.md`. **The project's own
+forms win over this brief's**: how it names and signs commits, a ticket's states, the record of a proof. Its
+limits add to these; none lifts one. Then check that
 it can be done, changing nothing yet:
 
 - **It is already done**, or its premise is false: report `DONE_ALREADY` with the evidence.
@@ -43,7 +45,7 @@ TOUCHES: <the areas and files another ticket could collide with>
 UNDO: <what a revert would not undo: a migration, a mail sent, data written; or "a revert undoes it all">
 RISKS: <what could break, and what no test covers>
 PROOF: <per criterion, how you will see it once it runs; or why it cannot be seen there>
-DECIDED: <what you settled yourself, one line each>
+DECIDED: <each question you would have asked the user, what you settled, and what undoing it would take>
 QUESTION: <only if PARKED: the question, what is stopped or lost without the answer, a measured figure if
   there is one (what it counts and what it leaves out), the options and the one you recommend>
 ```
@@ -61,7 +63,7 @@ names, as the person who uses it would.
    person, no change to someone's data. Where real people use it, as the firstmate's message says, only what
    changes nothing; if the message does not say, take it that they do. A criterion that would need more cannot
    be seen there.
-4. Write the record as a comment on the ticket:
+4. Write the record as a comment on the ticket, in the project's own form if it has one:
 
    ```markdown
    **Proven in <environment>, version <sha>**: <all | n of m> criteria

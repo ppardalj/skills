@@ -32,6 +32,8 @@ elif "/files" in a:
     assert "--paginate" in sys.argv
     files = [{"filename": f} if isinstance(f, str) else {"filename": f[1], "previous_filename": f[0]} for f in gh["files"]]
     print(subprocess.run(["jq", "-r", sys.argv[-1]], input=json.dumps(files), capture_output=True, text=True, check=True).stdout, end="")
+elif a.startswith("label list"):
+    print("\\n".join(["risk:high", "risk:low", "ask"]))
 elif a.startswith("repo view"):
     print("SQUASH")
 elif "/contents/.firstmate.md?ref=" in a:
@@ -66,7 +68,7 @@ class Case(unittest.TestCase):
         self.gh = {"rules": "---\nstage: live\n---", "files": ["src/cart.py"], "queued": False, "pr": {
             "number": 7, "url": "https://github.com/acme/shop/pull/7", "title": "x", "state": "OPEN", "isDraft": False,
             "baseRefName": "main", "headRefName": "feat/x", "headRefOid": HEAD, "mergeable": "MERGEABLE",
-            "isCrossRepository": False, "changedFiles": 1, "statusCheckRollup": [{"name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}
+            "isCrossRepository": False, "labels": [], "changedFiles": 1, "statusCheckRollup": [{"name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}
 
     def git(self, *args, cwd=None):
         subprocess.run(["git", *args], cwd=cwd or self.repo, env=self.env, check=True, capture_output=True)
@@ -83,6 +85,7 @@ class Case(unittest.TestCase):
         (self.tmp / "gh.json").write_text(json.dumps(self.gh))
         r = subprocess.run([str(SCRIPT), *args], cwd=self.repo, env=self.env, input=stdin, capture_output=True, text=True)
         self.assertEqual(code, r.returncode, r.stdout + r.stderr)
+        self.err = r.stderr
         return r.stdout
 
     def calls(self, start):
@@ -102,6 +105,7 @@ class ProjectTest(Case):
     def test_each_stage_allows_its_own(self):
         for front, want in ((f"stage: no-users\nuntil: {day(9)}", ("no-users", True, True)),
                             ("stage: staging\nbranch: dev", ("staging", True, False)),
+                            ("stage: internal", ("internal", True, False)),
                             ("stage: live", ("live", False, False))):
             with self.subTest(front):
                 self.write(front)
@@ -138,7 +142,9 @@ class ProjectTest(Case):
                       "stage: live\nuntil: 2030-01-01", "stage: live\nfoo: 1", "stage: live\nstage: no-users",
                       "stage: live\nagents: 0", "stage: live\nmerge: yolo", "until: 2030-01-01",
                       "stage: live\nchecks: some", 'stage: live\nwaits: "src/pay/"', "stage: live\nwaits: [a/, b/]",
-                      "stage: live\nwaits: /src/pay/", "stage: live\nwaits: ./src/pay/", "stage: live\nwaits: a/, , b/"):
+                      "stage: live\nwaits: /src/pay/", "stage: live\nwaits: ./src/pay/", "stage: live\nwaits: a/, , b/",
+                      "stage: live\nlead: shop", "stage: live\nneed-labels: a,", 'stage: live\nwait-labels: "ask"',
+                      "stage: live\nwait-labels: [ask, risk:high]", "stage: live\nlead: acme/office.git", "stage: internal\nuntil: 2030-01-01"):
             with self.subTest(front):
                 self.write(front)
                 self.assertIn("error: .firstmate.md", self.fm("project", code=2))
@@ -210,6 +216,25 @@ class MergeTest(Case):
             with self.subTest(path):
                 self.assertFalse(fm.touches(path, ["src/pay/", "pay.py", "infra/*.tf"]))
 
+    def test_labels_make_a_pr_wait(self):
+        self.write("stage: internal\nwait-labels: risk:high, ask\nneed-labels: risk:low, risk:high")
+        out = self.fm("project")
+        self.assertIn("waits with a label: risk:high, ask\nwaits without one of: risk:low, risk:high\n", out)
+        self.refused("none of the labels it needs: risk:low, risk:high")
+        self.gh["pr"]["labels"] = [{"name": "risk:low"}, {"name": "ask"}]
+        self.refused("its label makes it wait for the user: ask")
+        self.fm("merge", "7", "--reviewed", HEAD, "--approved", "sí", "--dry-run")
+        self.gh["pr"]["labels"] = [{"name": "risk:low"}]
+        self.fm("merge", "7", "--reviewed", HEAD)
+
+    def test_a_label_is_known_however_it_is_written_or_nothing_merges(self):
+        self.write("stage: internal\nwait-labels: Risk:High")
+        self.gh["pr"]["labels"] = [{"name": "risk:high"}]
+        self.refused("its label makes it wait for the user: risk:high")
+        self.write("stage: internal\nwait-labels: risk:hihg")
+        self.refused("a label the repo does not have: risk:hihg")
+        self.assertIn("warning: the repo has no label risk:hihg", self.fm("project"))
+
     def test_the_rules_change_alone_and_only_into_valid_ones(self):
         self.gh["files"] = ["a.py", ".firstmate.md"]
         self.refused("in a PR of its own", "--approved", "sí")
@@ -280,6 +305,65 @@ class LogTest(Case):
         first[0].rename(first[0].with_name("2020-01-01-000000.md"))
         self.fm("log", "back")
         self.assertEqual(2, len(list(self.state.glob("*/sessions/*.md"))))
+
+    def test_the_repos_of_a_project_share_the_lead_s_log_and_list(self):
+        self.write("stage: live\nlead: acme/office  # one team")
+        self.assertIn("led by acme/office", self.fm("project"))
+        self.fm("log", "one")
+        self.fm("ask", "-", stdin=json.dumps(DecisionsTest.ENTRY))
+        self.assertEqual(["acme-office"], [p.name for p in self.state.iterdir()])
+        self.git("remote", "set-url", "origin", "git@github.com:acme/office.git")
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        self.git("symbolic-ref", "-d", "refs/remotes/origin/HEAD")
+        self.assertIn("Mail buyers", self.fm("list"))
+
+    def test_what_was_open_before_the_lead_goes_on_there(self):
+        self.fm("log", "one")
+        self.fm("ask", "-", stdin=json.dumps(DecisionsTest.ENTRY))
+        self.write("stage: live\nlead: Acme/Office")
+        self.fm("project")
+        (self.state / "acme-office").mkdir()
+        (self.state / "acme-office/decisions.jsonl").write_text(json.dumps(
+            {"op": "ask", "id": "D1", "at": "2020-01-01T10:00", "entry": {**DecisionsTest.ENTRY, "question": "Older?"}}) + "\n")
+        for _ in range(2):
+            self.assertEqual(["D1", "D2"], [r.split("\t")[0] for r in self.fm("list").splitlines()])
+        self.assertIn("goes on in acme-office", next(self.state.glob("acme-shop/sessions/*.md")).read_text())
+        self.fm("close", "D2", "--answered", "sí")
+        self.assertEqual(["Older?"], [r.split("\t")[-1] for r in self.fm("list", "--all").splitlines()])
+
+    def test_a_closed_log_from_before_the_lead_is_named_once(self):
+        self.fm("log", "check the shop on Monday", "--close")
+        self.write("stage: live\nlead: acme/office")
+        self.fm("project")
+        self.fm("log", "one")
+        old = next(self.state.glob("acme-shop/sessions/*.md"))
+        self.assertIn(str(old), self.err)
+        self.assertEqual(1, old.read_text().count("CLOSED: "))
+        self.fm("log", "two")
+        self.assertNotIn(str(old), self.err)
+        later = old.with_name("2099-01-01-000000.md")
+        later.write_text("## Log\n- 2099-01-01 10:00 written while the lead was not known\n")
+        self.fm("log", "three")
+        self.assertIn(str(later), self.err)
+        self.assertIn("CLOSED: ", later.read_text())
+
+    def test_a_folder_with_capitals_goes_on(self):
+        self.fm("ask", "-", stdin=json.dumps(DecisionsTest.ENTRY))
+        (self.state / "acme-shop").rename(self.state / "Acme-Shop")
+        self.git("remote", "set-url", "origin", "git@github.com:Acme/Shop.git")
+        self.assertIn("Mail buyers", self.fm("list"))
+        self.assertEqual(["acme-shop"], [p.name for p in self.state.iterdir()])
+        self.git("remote", "set-url", "origin", str(self.tmp / "acme/shop.git"))
+        self.write("stage: live\nlead: Acme/Office")
+        self.fm("project")
+        (self.state / "acme-shop").rename(self.state / "Acme-Office")
+        self.assertIn("Mail buyers", self.fm("list"))
+
+    def test_only_the_front_matter_names_the_lead(self):
+        self.write("stage: live", "lead: acme/other")
+        self.fm("project")
+        self.fm("log", "one")
+        self.assertEqual(["acme-shop"], [p.name for p in self.state.iterdir()])
 
     def test_what_is_written_in_the_other_sections_stays(self):
         self.fm("log", "one")
