@@ -79,3 +79,25 @@ Context blocks, one key each:
   }
 }
 ```
+
+## board
+
+| Field | Required | What |
+|---|---|---|
+| `eyebrow`, `title` | yes | Where we are; the headline |
+| `lead` | no | One line under the title |
+| `waiting` | yes | What waits for the user, the first to decide first: `{title, lost, since}`; `since` is optional. `[]` when nothing does |
+| `columns` | yes | One to five `{name, cards}`, left to right. A card is `{title, waits_on, note}`: with `waits_on` (a person, never "someone") it is stuck and stays in sight; without it, it advances alone and is folded |
+| `quiz` | no | As on the card |
+
+```json
+{
+  "eyebrow": "Tienda de discos · lo que ha pasado esta tarde",
+  "title": "Dos cambios publicados y una decisión tuya",
+  "waiting": [{"title": "¿Avisamos por correo cuando un disco vuelve?", "lost": "Ese aviso está parado.", "since": "hoy, 17:40"}],
+  "columns": [
+    {"name": "En marcha", "cards": [{"title": "El aviso de disco repuesto", "waits_on": "ti"}, {"title": "El buscador entiende acentos"}]},
+    {"name": "Publicado", "cards": [{"title": "El carrito cobra todas las copias", "note": "Comprobado en producción"}]}
+  ]
+}
+```

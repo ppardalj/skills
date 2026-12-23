@@ -1,6 +1,6 @@
 ---
 name: report
-description: "Renders a decision card, a retrospective or a short quiz as an HTML page from a JSON file, always in the same shape. Use when the user must take a decision and needs its context, when presenting a retrospective's improvements, or when a change deserves a quiz on its consequences."
+description: "Renders a decision card, a board of where things stand, a retrospective or a short quiz as an HTML page from a JSON file, always in the same shape. Use when the user must take a decision and needs its context, when showing how several pieces of work stand, when presenting a retrospective's improvements, or when a change deserves a quiz on its consequences."
 ---
 
 # Report
@@ -13,8 +13,9 @@ fields of each kind, with an example, are in [REFERENCE.md](REFERENCE.md).
 |---|---|---|
 | Decision card | `report card <file>.json` | Where we are, the question, the drawn context, two or three options with one recommended, why, what happens without an answer |
 | Retrospective | `report retro <file>.json` | The improvements, most severe first, each with its remedy type; then the decision, drawn as on a card |
+| Board | `report board <file>.json` | What waits for the user, the first one apart; then a kanban naming whom each stuck card waits on, with what advances alone folded under its count |
 
-Both take an optional quiz at the end.
+All take an optional quiz at the end.
 
 ## Steps
 
