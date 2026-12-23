@@ -10,6 +10,9 @@ consumed directly from GitHub, no install scripts.
 Each directory under `skills/` is a skill with its `SKILL.md`. A script or template that serves one
 skill lives in that skill's directory.
 
+`agents/` holds the plugin's subagents, each the owner of one outcome that it reaches through a skill:
+`ppardalj:implementer` takes a specified slice to an open PR.
+
 `hooks/` holds the plugin's hooks. `refuse-hook-skips` acts in every session with the plugin enabled:
 it refuses an agent's command that skips a repo's git hooks (`--no-verify` and the like).
 

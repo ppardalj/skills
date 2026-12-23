@@ -39,7 +39,7 @@ The slices form a **stack** of PRs: slice 1 branches from `origin/<mainline>` an
 later slice branches from the previous slice's branch and targets it. This wins over any branch
 the plan names (e.g. "each slice is a set of commits on `main`").
 
-Per slice, in plan order, dispatch one `ne2-factory:implementer` with the slice prompt below.
+Per slice, in plan order, dispatch one `ppardalj:implementer` with the slice prompt below.
 Run them sequentially: the next starts once the previous has reported.
 
 Before dispatching the next slice, check the report:
