@@ -34,7 +34,7 @@ Never two agents in the cart.
 | `waits` | Paths from the root, separated by commas, without quotes: `src/pay/`, `*.tf`, `packages/*/billing/`. A PR that touches one waits for the user in every stage. A name without a folder counts at any depth, a folder covers all it holds, and `firstmate project` warns of one that matches nothing |
 | `agents` | How many work at once, reviewers counted. Default: 3 |
 | `merge` | `merge`, `squash` or `rebase`. Default: the repo's |
-| `checks` | `none`, only for a project without CI. Without it, a PR on which no check has passed does not merge |
+| `checks` | `none`, only for a project without CI. Without it, a PR on which no check has passed waits for the user |
 
 | `stage` | When | Merges | Publishes |
 |---|---|---|---|
@@ -56,6 +56,8 @@ how the user likes to be told things (their own `CLAUDE.md`).
 3. **Show the user the file** and what it will let you do alone. On their yes, open a PR with it into the
    default branch, which is where the rules are read from. Here the user is the reviewer: check that the
    PR holds exactly what they saw, and `firstmate merge <PR> --reviewed <head> --approved "<their words>"`.
+
+Every later change of the file is also a PR of its own, into the default branch, with the user's yes.
 
 The firstmate deletes no branch. To have GitHub do it after each merge, turn on "Automatically delete head
 branches" in the repo; long-lived ones need protection first.

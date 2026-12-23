@@ -35,12 +35,16 @@ Run it from the project's checkout.
    compacted: write each event as it happens, and edit its other sections in place.
 2. **The last session**: its "Next session", and `firstmate list` with the decisions still open.
 3. **The project**: `firstmate project`. With no `.firstmate.md`, and the user there, write it with them
-   as [PROJECT.md](PROJECT.md) says; with the user away, everything waits for them. A stage that ends
+   as [PROJECT.md](PROJECT.md) says, before any other question: it decides what you can do without them.
+   With the user away, everything waits for them. A stage that ends
    during the session: ask to renew it before they go.
 4. **The tracker**: how this repo tracks work, as the `ppardalj:write-issue` skill's `issue-tracking.md`
    settles it.
 5. **Before they leave**: the machine will not sleep, and no agent will stop at a permission prompt.
    Prove it with one throwaway agent that runs a command.
+
+6. **What they can settle now**: a ticket whose result will be theirs to decide (what buyers are charged,
+   who may see what) is asked before they go, one question at a time. It saves a finished PR from waiting.
 
 Done when you have told the user, in two or three sentences, what you will take, what you will merge and
 publish alone, and what will wait for them.
@@ -79,7 +83,8 @@ Done when the launch is in the log, with the agents now running.
     After the third round, read the diff yourself and decide whether the ticket is the problem.
   - *inconclusive*: get the evidence it asks for, or bring it to the user.
   - *approve*: step 5. What the review lists under "For you to decide" is the user's, in every stage,
-    unless the ticket already asks for exactly that: then it is decided, and the log says so.
+    even when the ticket asks for it. Only their own words in this conversation about that very point
+    settle it, and the log quotes them.
 - **PARKED**: its question goes on the list (`firstmate ask`), and the ticket says whom it waits on, for
   what and since when. The slot is free.
 - **DONE_ALREADY**: check the evidence, then close the ticket with it.

@@ -34,6 +34,8 @@ elif "/files" in a:
     print(subprocess.run(["jq", "-r", sys.argv[-1]], input=json.dumps(files), capture_output=True, text=True, check=True).stdout, end="")
 elif a.startswith("repo view"):
     print("SQUASH")
+elif "/contents/.firstmate.md?ref=" in a:
+    print(gh["rules"])
 else:
     sys.exit("unexpected: " + a)
 """
@@ -61,7 +63,7 @@ class Case(unittest.TestCase):
         self.git("clone", "-q", str(self.tmp / "acme/shop.git"), str(self.repo), cwd=self.tmp)
         self.git("commit", "-q", "--allow-empty", "-m", "start")
         self.git("push", "-q", "origin", "HEAD:main")
-        self.gh = {"files": ["src/cart.py"], "queued": False, "pr": {
+        self.gh = {"rules": "---\nstage: live\n---", "files": ["src/cart.py"], "queued": False, "pr": {
             "number": 7, "url": "https://github.com/acme/shop/pull/7", "title": "x", "state": "OPEN", "isDraft": False,
             "baseRefName": "main", "headRefOid": HEAD, "mergeable": "MERGEABLE",
             "isCrossRepository": False, "changedFiles": 1, "statusCheckRollup": [{"name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}
@@ -177,12 +179,13 @@ class MergeTest(Case):
             with self.subTest(why):
                 before, self.gh["pr"][field] = self.gh["pr"][field], value
                 self.refused(why)
-                self.refused(why, "--approved", "sí")
+                if why != "no check has passed":
+                    self.refused(why, "--approved", "sí")
                 self.gh["pr"][field] = before
         self.refused("review it again", reviewed="a1")
 
     def test_what_waits_for_the_user_until_they_say_yes(self):
-        for files in (["src/pay/card.py"], ["a.py", ".firstmate.md"], ["infra/prod/main.tf"]):
+        for files in (["src/pay/card.py"], [".firstmate.md"], ["infra/prod/main.tf"]):
             with self.subTest(files):
                 self.gh["files"] = files
                 self.refused("always waits for the user: " + files[-1])
@@ -205,6 +208,30 @@ class MergeTest(Case):
         for path in ("src/payroll/a.py", "src/repay.py", "a/src/pay/b.txt"):
             with self.subTest(path):
                 self.assertFalse(fm.touches(path, ["src/pay/", "pay.py", "infra/*.tf"]))
+
+    def test_the_rules_change_alone_and_only_into_valid_ones(self):
+        self.gh["files"] = ["a.py", ".firstmate.md"]
+        self.refused("in a PR of its own", "--approved", "sí")
+        self.gh["files"], self.gh["rules"] = [".firstmate.md"], "---\nstage: party\n---"
+        self.refused("its new file is wrong: .firstmate.md: stage must be", "--approved", "sí")
+
+    def test_a_wrong_file_can_be_mended_with_the_users_yes(self):
+        self.write("stage: party")
+        self.gh["files"] = [".firstmate.md"]
+        self.fm("merge", "7", "--reviewed", HEAD, code=2)
+        self.fm("merge", "7", "--reviewed", HEAD, "--approved", "sí")
+
+    def test_the_first_file_of_a_project_without_ci(self):
+        self.git("rm", "-q", ".firstmate.md")
+        self.git("commit", "-qm", "none")
+        self.git("push", "-q", "origin", "HEAD:main")
+        self.gh["files"], self.gh["pr"]["statusCheckRollup"] = [".firstmate.md"], []
+        self.refused("no check has passed")
+        self.fm("merge", "7", "--reviewed", HEAD, "--approved", "sí")
+
+    def test_the_release_goes_alone_only_where_it_publishes(self):
+        self.write(f"stage: no-users\nuntil: {day(9)}\nbranch: dev")
+        self.assertIn("into main", self.fm("merge", "7", "--reviewed", HEAD, "--dry-run"))
 
     def test_a_project_without_ci_says_so(self):
         self.write(f"stage: no-users\nuntil: {day(9)}\nchecks: none")
